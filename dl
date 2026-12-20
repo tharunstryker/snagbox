@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# termux-dl — a Termux-first wrapper around yt-dlp, aria2 and gdown.
+# https://github.com/tharunstryker/termux-dl
+
+VERSION="0.1.1"
+DL_DIR="${DL_DIR:-$HOME/storage/downloads}"
+THREADS="${DL_THREADS:-8}"
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/termux-dl"
+LAST="$CFG/lasturl"
+mkdir -p "$CFG"
+
+die()  { echo "✗ $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' not found. Run ./install.sh (or: dl doctor)"; }
+lock()   { command -v termux-wake-lock   >/dev/null 2>&1 && termux-wake-lock   || true; }
+unlock() { command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock || true; }
+
+check_dir() {
+  [ -d "$DL_DIR" ] || die "Download folder '$DL_DIR' not found. Run: termux-setup-storage  (or set DL_DIR=/some/folder)"
+}
+
+# resolve_url [URL] -> prints URL given, else last saved one
+resolve_url() {
+  if [ -n "$1" ]; then printf '%s' "$1"
+  elif [ -s "$LAST" ]; then cat "$LAST"
+  else die "No link saved yet. Run: dl fm \"URL\""
+  fi
+}
+
+# run_ytdlp <yt-dlp args...>  (wake-lock + clean Ctrl+C handling)
+run_ytdlp() {
+  need yt-dlp; check_dir; lock
+  trap 'unlock; echo; echo "⏹ stopped. Re-run the same command to resume."; exit 130' INT TERM
+  yt-dlp -N "$THREADS" -P "$DL_DIR" "$@"
+  local rc=$?
+  unlock; trap - INT TERM
+  return $rc
+}
+
+cmd_fm() {
+  [ -n "$1" ] || die 'usage: dl fm "URL"'
+  need yt-dlp
+  printf '%s\n' "$1" > "$LAST"
+  yt-dlp -F "$1" || die "Could not list formats. Check the link / run: dl update"
+  echo
+  echo "Link saved. Next:  dl get 720   |   dl id <ID from table>"
+}
+
+cmd_get() {
+  case "$1" in ''|*[!0-9]*) die "usage: dl get <height> [URL]   e.g. dl get 720" ;; esac
+  local h="$1" url
+  url=$(resolve_url "$2") || exit 1
+  run_ytdlp -f "bv*[height<=$h]+ba/b[height<=$h]" "$url" && return 0
+  echo
+  echo "✗ No ${h}p format found (some sites hide the height)."
+  echo "  Run: dl fm   then pick a row:  dl id <ID>"
+  return 1
+}
+
+cmd_id() {
+  [ -n "$1" ] || die "usage: dl id <format-id> [URL]   (IDs come from: dl fm)"
+  local url
+  url=$(resolve_url "$2") || exit 1
+  run_ytdlp -f "$1" "$url" && return 0
+  echo
+  echo "✗ Download failed. Tips:"
+  echo "  - Use only the FIRST column of the table (e.g. 136, not 812k)"
+  echo "  - 'video only' rows need audio: dl id 136+140"
+  echo "  - Or skip IDs: dl get 720"
+  return 1
+}
+
+cmd_file() {
+  [ -n "$1" ] || die 'usage: dl file "DIRECT_URL"'
+  check_dir; lock
+  trap 'unlock; echo; echo "⏹ stopped. Re-run to resume."; exit 130' INT TERM
+  if command -v aria2c >/dev/null 2>&1 && aria2c --version >/dev/null 2>&1; then
+    aria2c -c -x16 -s16 -k1M -d "$DL_DIR" "$1"
+  else
+    echo "aria2c unavailable, using curl (run: dl doctor)"
+    need curl
+    (cd "$DL_DIR" && curl -L -O -C - "$1")
+  fi
+  local rc=$?
+  unlock; trap - INT TERM
+  return $rc
+}
+
+cmd_gd() {
+  [ -n "$1" ] || die 'usage: dl gd "DRIVE_URL"   (folder: dl gd --folder "URL")'
+  need gdown; check_dir; lock
+  trap 'unlock; echo; echo "⏹ stopped."; exit 130' INT TERM
+  if [ "$1" = "--folder" ]; then
+    [ -n "$2" ] || die 'usage: dl gd --folder "URL"'
+    (cd "$DL_DIR" && gdown --folder "$2")
+  else
+    (cd "$DL_DIR" && gdown --fuzzy "$1")
+  fi
+  local rc=$?
+  unlock; trap - INT TERM
+  return $rc
+}
+
+cmd_queue() {
+  [ -f "$1" ] || die "usage: dl queue links.txt [height]   (one link per line)"
+  local file="$1" h="$2"
+  if [ -n "$h" ]; then
+    case "$h" in *[!0-9]*) die "height must be a number, e.g. 720" ;; esac
+    run_ytdlp -a "$file" -f "bv*[height<=$h]+ba/b[height<=$h]"
+  else
+    run_ytdlp -a "$file"
+  fi
+}
+
+cmd_clean() {
+  check_dir
+  local files
+  files=$(find "$DL_DIR" -maxdepth 1 -type f \
+    \( -name '*.part' -o -name '*.ytdl' -o -name '*.part-Frag*' -o -name '*.aria2' \) 2>/dev/null)
+  if [ -z "$files" ]; then echo "✓ Nothing to clean."; return 0; fi
+  echo "Leftover partial files in $DL_DIR:"
+  echo "$files" | sed 's|.*/|  |'
+  if [ "$1" != "-y" ]; then
+    read -r -p "Delete these? [y/N] " a
+    case "$a" in y|Y) ;; *) echo "Cancelled."; return 0 ;; esac
+  fi
+  echo "$files" | while IFS= read -r f; do rm -f -- "$f"; done
+  echo "✓ Cleaned."
+}
+
+# newest-first list of finished files (no folders, no partials)
+load_files() {
+  check_dir
+  mapfile -t FILES < <(cd "$DL_DIR" && ls -1t -p 2>/dev/null \
+    | grep -v '/$' | grep -Ev '\.(part|ytdl|aria2)$|\.part-Frag' | head -n 30)
+}
+
+cmd_ls() {
+  load_files
+  [ "${#FILES[@]}" -gt 0 ] || { echo "No files in $DL_DIR"; return 0; }
+  local i=1 f
+  for f in "${FILES[@]}"; do
+    printf '%2d) %-6s %s\n' "$i" "$(du -h -- "$DL_DIR/$f" | cut -f1)" "$f"
+    i=$((i+1))
+  done
+  echo "(newest 30 shown)"
+}
+
+cmd_rm() {
+  load_files
+  [ "${#FILES[@]}" -gt 0 ] || { echo "No files in $DL_DIR"; return 0; }
+  cmd_ls
+  echo
+  read -r -p "Number(s) to delete (e.g. 2 or 1 3), Enter to cancel: " nums
+  [ -n "$nums" ] || { echo "Cancelled."; return 0; }
+  local picked=() n
+  for n in $nums; do
+    case "$n" in ''|*[!0-9]*) die "'$n' is not a number" ;; esac
+    [ "$n" -ge 1 ] && [ "$n" -le "${#FILES[@]}" ] || die "$n is not in the list"
+    picked+=("${FILES[$((n-1))]}")
+  done
+  echo "Will delete:"
+  printf '  %s\n' "${picked[@]}"
+  read -r -p "Sure? [y/N] " a
+  case "$a" in y|Y) ;; *) echo "Cancelled."; return 0 ;; esac
+  for n in "${picked[@]}"; do rm -f -- "$DL_DIR/$n"; done
+  echo "✓ Deleted."
+}
+
+cmd_cancel() {
+  pkill -f yt-dlp 2>/dev/null
+  pkill -f aria2c 2>/dev/null
+  unlock
+  echo "⏹ Downloads stopped. (dl clean removes the partial files)"
+}
+
+cmd_update() {
+  need python
+  python -m pip install -U yt-dlp gdown
+}
+
+cmd_doctor() {
+  local bad=0
+  for t in python yt-dlp aria2c ffmpeg gdown curl; do
+    if command -v "$t" >/dev/null 2>&1; then echo "✓ $t"; else echo "✗ $t (missing)"; bad=1; fi
+  done
+  if command -v aria2c >/dev/null 2>&1 && ! aria2c --version >/dev/null 2>&1; then
+    echo "✗ aria2c is installed but broken (library mismatch). Fix:"
+    echo "    pkg update && pkg upgrade -y"
+    echo "    pkg install --reinstall openssl aria2"
+    bad=1
+  fi
+  [ -d "$DL_DIR" ] && echo "✓ download folder: $DL_DIR" || { echo "✗ $DL_DIR missing → run: termux-setup-storage"; bad=1; }
+  [ "$bad" = 0 ] && echo "All good." || echo "Fix the ✗ items (or re-run ./install.sh)."
+  return $bad
+}
+
+usage() {
+cat << 'H'
+termux-dl — yt-dlp + aria2 + gdown for Termux
+
+  dl fm "URL"            list formats and save the link
+  dl get 720 [URL]       download best quality up to 720p (uses saved link)
+  dl id <ID> [URL]       download an exact row from the table
+  dl file "URL"          direct file link (aria2, resumable)
+  dl gd "URL"            Google Drive file  (dl gd --folder "URL" for folders)
+  dl queue links.txt [H] download every link in a file, optional height cap
+  dl ls                  list downloaded files (newest first)
+  dl rm                  pick files by number and delete them
+  dl cancel              stop all running downloads
+  dl clean [-y]          delete leftover .part/.ytdl/.aria2 files
+  dl update              update yt-dlp and gdown
+  dl doctor              check that everything is installed and working
+
+Env: DL_DIR (default ~/storage/downloads)   DL_THREADS (default 8)
+Only download content you have the right to download.
+H
+}
+
+case "$1" in
+  fm)      shift; cmd_fm "$@" ;;
+  get)     shift; cmd_get "$@" ;;
+  id)      shift; cmd_id "$@" ;;
+  file)    shift; cmd_file "$@" ;;
+  gd)      shift; cmd_gd "$@" ;;
+  queue)   shift; cmd_queue "$@" ;;
+  clean)   shift; cmd_clean "$@" ;;
+  ls)      cmd_ls ;;
+  rm)      cmd_rm ;;
+  cancel)  cmd_cancel ;;
+  update)  cmd_update ;;
+  doctor)  cmd_doctor ;;
+  -v|--version|version) echo "termux-dl $VERSION" ;;
+  ""|-h|--help|help) usage ;;
+  *) echo "Unknown command: $1" >&2; echo; usage; exit 1 ;;
+esac
