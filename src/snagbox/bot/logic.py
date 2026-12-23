@@ -1,0 +1,149 @@
+"""Framework-free bot logic: parsing, sessions, button layout, text. Easy to test."""
+from __future__ import annotations
+
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+from ..core import human_size
+
+URL_RE = re.compile(r"https?://[^\s<>\"']+")
+STANDARD_HEIGHTS = [2160, 1440, 1080, 720, 480, 360, 240, 144]
+SESSION_TTL = 30 * 60
+
+
+def extract_url(text: Optional[str]) -> Optional[str]:
+    m = URL_RE.search(text or "")
+    return m.group(0).rstrip(").,]>") if m else None
+
+
+# ---------------------------------------------------------------- sessions ---
+@dataclass
+class Session:
+    token: str
+    url: str
+    info: dict
+    chat_id: int
+    created: float = field(default_factory=time.time)
+
+
+class SessionStore:
+    def __init__(self, ttl: float = SESSION_TTL):
+        self.ttl = ttl
+        self._items: dict = {}
+
+    def new(self, url: str, info: dict, chat_id: int) -> Session:
+        self.purge()
+        s = Session(secrets.token_urlsafe(6), url, info, chat_id)
+        self._items[s.token] = s
+        return s
+
+    def get(self, token: str) -> Optional[Session]:
+        s = self._items.get(token)
+        if s and time.time() - s.created > self.ttl:
+            self._items.pop(token, None)
+            return None
+        return s
+
+    def drop(self, token: str) -> None:
+        self._items.pop(token, None)
+
+    def purge(self) -> None:
+        now = time.time()
+        for t in [t for t, s in self._items.items() if now - s.created > self.ttl]:
+            self._items.pop(t, None)
+
+
+# ----------------------------------------------------------------- buttons ---
+def cb(token: str, key: str) -> str:
+    return f"q:{token}:{key}"
+
+
+def parse_cb(data: str):
+    parts = (data or "").split(":", 2)
+    if len(parts) != 3 or parts[0] != "q":
+        return None
+    return parts[1], parts[2]
+
+
+def pick_heights(heights: list, below: Optional[int] = None, limit: int = 6) -> list:
+    hs = [h for h in heights if below is None or h < below]
+    std = [h for h in STANDARD_HEIGHTS if h in hs]
+    chosen = std if std else sorted(hs, reverse=True)
+    return chosen[:limit]
+
+
+def quality_rows(token: str, info: dict, below: Optional[int] = None, audio: bool = True) -> list:
+    """Rows of (label, callback_data). Quality buttons, then audio, then close."""
+    rows: list = []
+    heights = pick_heights(info.get("heights") or [], below)
+    buttons = []
+    for h in heights:
+        size = (info.get("sizes") or {}).get(h) or 0
+        label = f"{h}p" + (f" · ~{human_size(size)}" if size else "")
+        buttons.append((label, cb(token, str(h))))
+    if not buttons and below is None:
+        buttons.append(("Best quality", cb(token, "best")))
+    for i in range(0, len(buttons), 2):
+        rows.append(buttons[i:i + 2])
+    if audio and info.get("has_audio", True) and below is None:
+        rows.append([("🎧 Audio (m4a)", cb(token, "audio"))])
+    rows.append([("✖ Close", cb(token, "x"))])
+    return rows
+
+
+def cancel_rows(token: str) -> list:
+    return [[("⏹ Cancel", cb(token, "c"))]]
+
+
+# -------------------------------------------------------------------- text ---
+def fmt_duration(sec) -> str:
+    if not sec:
+        return "?"
+    sec = int(sec)
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def card_text(info: dict) -> str:
+    title = (info.get("title") or "video")[:120]
+    meta = fmt_duration(info.get("duration"))
+    if info.get("uploader"):
+        meta += f" • {str(info['uploader'])[:40]}"
+    return f"🎬 {title}\n⏱ {meta}\n\nPick a quality:"
+
+
+def bar(percent: Optional[float], width: int = 10) -> str:
+    if percent is None:
+        return "▱" * width
+    n = max(0, min(width, int(percent / 100 * width)))
+    return "▰" * n + "▱" * (width - n)
+
+
+def progress_text(icon: str, verb: str, label: str, p: dict) -> str:
+    pct = p.get("percent")
+    line = f"{bar(pct)} {pct:.0f}%" if pct is not None else f"{bar(None)} …"
+    if p.get("total"):
+        line += f"  {human_size(p.get('done') or 0)}/{human_size(p['total'])}"
+    extra = []
+    if p.get("speed"):
+        extra.append(f"⚡ {human_size(p['speed'])}/s")
+    if p.get("eta") is not None:
+        extra.append(f"ETA {int(p['eta'])}s")
+    return f"{icon} {verb} {label}\n{line}" + ("\n" + " • ".join(extra) if extra else "")
+
+
+class Throttle:
+    def __init__(self, interval: float = 3.0):
+        self.interval = interval
+        self._last = 0.0
+
+    def allow(self) -> bool:
+        now = time.monotonic()
+        if now - self._last >= self.interval:
+            self._last = now
+            return True
+        return False

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snagbox"
+version = "0.3.0"
+description = "Phone-first downloader built on yt-dlp. Works on Termux, PC and Colab."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Kairo" }]
+keywords = ["yt-dlp", "downloader", "termux", "colab", "cli"]
+dependencies = ["yt-dlp", "yt-dlp-ejs"]
+
+[project.optional-dependencies]
+gdrive = ["gdown"]
+bot = ["pyrofork", "TgCrypto"]
+
+[project.urls]
+Homepage = "https://github.com/tharunstryker/snagbox"
+
+[project.scripts]
+dl = "snagbox.cli:main"
+snagbox = "snagbox.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
