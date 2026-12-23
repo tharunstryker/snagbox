@@ -362,6 +362,23 @@ def download(
         raise err from None
 
 
+def pick_thumbnail(info: dict) -> Optional[str]:
+    """Best jpg/png thumbnail URL (Telegram dislikes webp), else whatever yt-dlp gives."""
+    cands = []
+    for t in info.get("thumbnails") or []:
+        u = t.get("url") or ""
+        if not u.startswith("http"):
+            continue
+        path = u.split("?")[0].lower()
+        ok_type = path.endswith((".jpg", ".jpeg", ".png"))
+        w = t.get("width") or 0
+        cands.append((ok_type, min(w, 1280) if w else 0, t.get("preference") or 0, u))
+    good = [c for c in cands if c[0]]
+    if good:
+        return max(good, key=lambda c: (c[1], c[2]))[3]
+    return info.get("thumbnail") or (cands[-1][3] if cands else None)
+
+
 def probe(url: str, cookies: Optional[str] = None) -> dict:
     """Look at a link without downloading: title, duration, available heights, rough sizes."""
     opts = {
@@ -408,6 +425,12 @@ def probe(url: str, cookies: Optional[str] = None) -> dict:
         "title": info.get("title") or "video",
         "duration": info.get("duration"),
         "uploader": info.get("uploader") or info.get("channel"),
+        "upload_date": info.get("upload_date"),
+        "view_count": info.get("view_count"),
+        "like_count": info.get("like_count"),
+        "comment_count": info.get("comment_count"),
+        "subscribers": info.get("channel_follower_count"),
+        "thumbnail": pick_thumbnail(info),
         "heights": heights,
         "sizes": {h: (sz + best_audio if sz else 0) for h, sz in by_height.items()},
         "has_audio": any(has_audio(f) for f in formats) or not formats,

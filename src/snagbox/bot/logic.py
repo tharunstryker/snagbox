@@ -108,12 +108,58 @@ def fmt_duration(sec) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
-def card_text(info: dict) -> str:
-    title = (info.get("title") or "video")[:120]
-    meta = fmt_duration(info.get("duration"))
+def compact(n) -> str:
+    """18600000 -> 18.6M"""
+    if n is None:
+        return ""
+    n = float(n)
+    for unit, div in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        if n >= div:
+            v = n / div
+            return f"{v:.1f}".rstrip("0").rstrip(".") + unit
+    return str(int(n))
+
+
+def fmt_date(yyyymmdd) -> str:
+    try:
+        import datetime as _dt
+
+        return _dt.datetime.strptime(str(yyyymmdd), "%Y%m%d").strftime("%b %d, %Y").replace(" 0", " ")
+    except (ValueError, TypeError):
+        return ""
+
+
+def stats_lines(info: dict) -> str:
+    """📅 date • ⏱ length • 👁 views • 👍 likes • 💬 comments   /   📺 channel • subs"""
+    bits = []
+    if fmt_date(info.get("upload_date")):
+        bits.append(f"📅 {fmt_date(info['upload_date'])}")
+    if info.get("duration"):
+        bits.append(f"⏱ {fmt_duration(info['duration'])}")
+    if info.get("view_count") is not None:
+        bits.append(f"👁 {compact(info['view_count'])}")
+    if info.get("like_count") is not None:
+        bits.append(f"👍 {compact(info['like_count'])}")
+    if info.get("comment_count") is not None:
+        bits.append(f"💬 {compact(info['comment_count'])}")
+    lines = [" • ".join(bits)] if bits else []
     if info.get("uploader"):
-        meta += f" • {str(info['uploader'])[:40]}"
-    return f"🎬 {title}\n⏱ {meta}\n\nPick a quality:"
+        chan = f"📺 {str(info['uploader'])[:60]}"
+        if info.get("subscribers"):
+            chan += f" • 👥 {compact(info['subscribers'])}"
+        lines.append(chan)
+    return "\n".join(lines)
+
+
+def card_text(info: dict) -> str:
+    """Caption for the thumbnail card (Telegram caption limit is 1024 chars)."""
+    title = (info.get("title") or "video")[:150]
+    return f"🎬 {title}\n{stats_lines(info)}\n\nPick a quality:".replace("\n\n\n", "\n\n")
+
+
+def video_caption(info: dict, label: str, size_text: str) -> str:
+    title = (info.get("title") or "video")[:300]
+    return f"{title}\n{stats_lines(info)}\n\n{label} • {size_text}".replace("\n\n\n", "\n\n")[:1000]
 
 
 def bar(percent: Optional[float], width: int = 10) -> str:

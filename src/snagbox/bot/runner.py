@@ -27,7 +27,7 @@ from ..core import (
     limit_message,
 )
 from .config import BotConfig
-from .logic import Session, Throttle, cancel_rows, progress_text, quality_rows
+from .logic import Session, Throttle, cancel_rows, progress_text, quality_rows, video_caption
 
 log = logging.getLogger("snagbox.bot")
 VIDEO_EXT = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
@@ -209,17 +209,19 @@ class JobRunner:
         meta.setdefault("duration", info.get("duration"))
         kind = "audio" if audio else ("video" if path.suffix.lower() in VIDEO_EXT else "document")
         title = info.get("title") or "video"
-        caption = f"{title[:900]}\n\n{label} • {human_size(size)}"
+        caption = video_caption(info, label, human_size(size))
         name = safe_name(title, path.suffix)
 
         await io.edit(progress_text("⬆️", "Uploading", label, {"done": 0, "total": size, "percent": 0}),
                       cancel_rows(tok))
         uthr = Throttle(3)
 
-        def up_prog(cur: int, total: int) -> None:  # runs in the event loop
+        def up_prog(cur: int, total: int) -> None:
+            # Pyrogram calls this from a WORKER THREAD, so hand the edit to the loop thread-safely.
             if uthr.allow():
                 p = {"done": cur, "total": total, "percent": (cur / total * 100) if total else None}
-                asyncio.ensure_future(io.edit(progress_text("⬆️", "Uploading", label, p), cancel_rows(tok)))
+                asyncio.run_coroutine_threadsafe(
+                    io.edit(progress_text("⬆️", "Uploading", label, p), cancel_rows(tok)), loop)
 
         try:
             await asyncio.wait_for(

@@ -32,7 +32,7 @@ class FakeIO:
         self.edits.append((text, rows))
 
     async def send(self, path, kind, caption, name, meta, progress, should_stop):
-        progress(10, 100)
+        await asyncio.to_thread(progress, 10, 100)      # Pyrogram calls progress from a worker thread
         self.sent.append({"kind": kind, "caption": caption, "name": name,
                           "existed": Path(path).exists(), "size": Path(path).stat().st_size})
 
@@ -264,6 +264,111 @@ class TestApp(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await f(None, NS(from_user=NS(id=7))))
         self.assertFalse(await f(None, NS(from_user=NS(id=8))))
         self.assertFalse(await f(None, NS(from_user=None)))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+STATS_INFO = dict(INFO, upload_date="20250831", view_count=18_600_000, like_count=700_900,
+                  comment_count=23_000, subscribers=9_600_000, uploader="Crunchyroll")
+
+
+class TestCard(unittest.TestCase):
+    def test_compact_and_date(self):
+        self.assertEqual(logic.compact(18_600_000), "18.6M")
+        self.assertEqual(logic.compact(700_900), "700.9K")
+        self.assertEqual(logic.compact(23_000), "23K")
+        self.assertEqual(logic.compact(950), "950")
+        self.assertEqual(logic.fmt_date("20250831"), "Aug 31, 2025")
+        self.assertEqual(logic.fmt_date("20250305"), "Mar 5, 2025")
+        self.assertEqual(logic.fmt_date(None), "")
+
+    def test_card_and_caption(self):
+        card = logic.card_text(STATS_INFO)
+        for bit in ("My Video", "Aug 31, 2025", "2:05", "18.6M", "700.9K", "23K", "Crunchyroll", "9.6M", "Pick a quality"):
+            self.assertIn(bit, card)
+        self.assertLessEqual(len(card), 1024)
+        cap = logic.video_caption(STATS_INFO, "720p", "14.6M")
+        self.assertIn("720p • 14.6M", cap)
+        self.assertLessEqual(len(cap), 1024)
+
+    def test_card_without_stats(self):
+        card = logic.card_text({"title": "x"})
+        self.assertIn("Pick a quality", card)
+        self.assertNotIn("\n\n\n", card)
+
+    def test_pick_thumbnail_prefers_jpg(self):
+        from snagbox.core import pick_thumbnail
+        info = {"thumbnail": "https://x/a.webp", "thumbnails": [
+            {"url": "https://x/small.jpg", "width": 320},
+            {"url": "https://x/big.webp", "width": 1280},
+            {"url": "https://x/big.jpg?sqp=1", "width": 1280},
+        ]}
+        self.assertEqual(pick_thumbnail(info), "https://x/big.jpg?sqp=1")
+        self.assertEqual(pick_thumbnail({"thumbnail": "https://x/only.webp"}), "https://x/only.webp")
+        self.assertIsNone(pick_thumbnail({}))
+
+
+class TestAdapter(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        try:
+            import pyrogram  # noqa: F401
+        except ImportError:
+            self.skipTest("pyrofork not installed")
+
+    async def test_edit_uses_caption_for_photo_cards(self):
+        from types import SimpleNamespace as NS
+        from snagbox.bot.app import PyroIO
+
+        calls = []
+
+        class Msg:
+            def __init__(self, photo):
+                self.photo = photo
+
+            async def edit_caption(self, text, reply_markup=None):
+                calls.append(("caption", text))
+
+            async def edit_text(self, text, reply_markup=None):
+                calls.append(("text", text))
+
+        await PyroIO(None, Msg(photo=NS(file_id="x"))).edit("hello", [[("A", "q:t:1")]])
+        await PyroIO(None, Msg(photo=None)).edit("hello", None)
+        self.assertEqual(calls, [("caption", "hello"), ("text", "hello")])
+
+    async def test_progress_error_never_breaks_upload(self):
+        import snagbox.bot.app as appmod
+        from snagbox.bot.app import PyroIO
+
+        seen = {}
+
+        class Client:
+            async def send_video(self, chat, path, **kw):
+                kw["progress"](5, 10)          # progress raising must not escape
+                seen["ok"] = True
+
+        io = PyroIO(Client(), type("M", (), {"chat": type("C", (), {"id": 1})()})())
+
+        def bad(cur, total):
+            raise RuntimeError("boom")
+
+        await io.send("/x.mp4", "video", "cap", "n.mp4", {}, bad, lambda: False)
+        self.assertTrue(seen["ok"])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class TestThumb(unittest.IsolatedAsyncioTestCase):
+    async def test_webp_is_converted_to_jpeg(self):
+        from snagbox.bot.thumb import _to_jpeg
+        tmp = Path(tempfile.mkdtemp())
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:duration=1",
+                        "-frames:v", "1", str(tmp / "t.png")], check=True)
+        png = (tmp / "t.png").read_bytes()
+        self.assertEqual(_to_jpeg(png), png)                      # png passes through
+        r = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(tmp / "t.png"), str(tmp / "t.bmp")])
+        out = _to_jpeg((tmp / "t.bmp").read_bytes())              # anything else -> jpeg
+        self.assertEqual(out[:3], b"\xff\xd8\xff")
 
 
 if __name__ == "__main__":

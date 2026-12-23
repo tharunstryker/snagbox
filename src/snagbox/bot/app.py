@@ -12,6 +12,7 @@ from ..core import cookies_path, human_size
 from .config import BotConfig, ConfigError, load_config
 from .logic import SessionStore, card_text, extract_url, parse_cb, quality_rows
 from .runner import JobRunner, Stats
+from .thumb import fetch_thumbnail
 
 log = logging.getLogger("snagbox.bot")
 
@@ -48,7 +49,10 @@ class PyroIO:
             return
         self._last_text = key
         try:
-            await self.msg.edit_text(text, reply_markup=_markup(rows))
+            if getattr(self.msg, "photo", None):          # the thumbnail card is a photo message
+                await self.msg.edit_caption(text[:1024], reply_markup=_markup(rows))
+            else:
+                await self.msg.edit_text(text, reply_markup=_markup(rows))
         except MessageNotModified:
             pass
         except Exception as e:  # noqa: BLE001 - never let a status update kill a job
@@ -60,7 +64,10 @@ class PyroIO:
         def prog(cur, total):
             if should_stop():
                 raise StopTransmission
-            progress(cur, total)
+            try:
+                progress(cur, total)
+            except Exception:  # noqa: BLE001 - a progress bar must never break an upload
+                pass
 
         chat = self.msg.chat.id
         if kind == "video":
@@ -105,7 +112,11 @@ def build_app(cfg: BotConfig):
 
     from ..core import probe
 
-    app = Client("snagbox", api_id=cfg.api_id, api_hash=cfg.api_hash, bot_token=cfg.token, in_memory=True)
+    from pyrogram.enums import ParseMode
+
+    # DISABLED: titles with * _ < > must show as typed, not be read as formatting
+    app = Client("snagbox", api_id=cfg.api_id, api_hash=cfg.api_hash, bot_token=cfg.token,
+                 in_memory=True, parse_mode=ParseMode.DISABLED)
     stats = Stats()
     sessions = SessionStore()
     runner = JobRunner(cfg, stats)
@@ -116,7 +127,7 @@ def build_app(cfg: BotConfig):
     # ---- open to everyone: your own numeric ID (needed once, to set OWNER_ID)
     @app.on_message(filters.private & filters.command("id"))
     async def on_id(client, m):
-        await m.reply_text(f"Your Telegram ID: `{m.from_user.id}`")
+        await m.reply_text(f"Your Telegram ID: {m.from_user.id}")
 
     # ---- everyone else is silently ignored
     @app.on_message(filters.private & ~owner & ~filters.command("id"), group=1)
@@ -189,7 +200,16 @@ def build_app(cfg: BotConfig):
             await status.edit_text("📡 That's a live stream, which I can't download.")
             return
         sess = sessions.new(url, info, m.chat.id)
-        await status.edit_text(card_text(info), reply_markup=_markup(quality_rows(sess.token, info)))
+        markup = _markup(quality_rows(sess.token, info))
+        photo = await fetch_thumbnail(info.get("thumbnail"))
+        if photo:
+            try:
+                await m.reply_photo(photo, caption=card_text(info), reply_markup=markup)
+                await status.delete()
+                return
+            except Exception as e:  # noqa: BLE001 - fall back to a text card
+                log.debug("photo card failed: %s", e)
+        await status.edit_text(card_text(info), reply_markup=markup)
 
     @app.on_callback_query(owner)
     async def on_choice(client, q):
