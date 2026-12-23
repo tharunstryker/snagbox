@@ -403,6 +403,12 @@ def probe(url: str, cookies: Optional[str] = None) -> dict:
         raise err from None
 
     formats = info.get("formats") or []
+    # Don't offer quality buttons when the site gave us nothing to download.
+    if not formats and not info.get("url") and info.get("live_status") != "is_upcoming":
+        raise DownloadError(
+            "No video found on this page. The site may have blocked this network, "
+            "or yt-dlp needs an update."
+        )
 
     def size_of(f: dict) -> int:
         return int(f.get("filesize") or f.get("filesize_approx") or 0)
