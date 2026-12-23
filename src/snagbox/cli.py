@@ -13,6 +13,7 @@ from yt_dlp.utils import DownloadError
 
 from . import __version__
 from .core import (
+    normalize_url,
     BlockedError,
     LimitError,
     Limits,
@@ -126,7 +127,7 @@ def cmd_fm(args):
     opts = {**base, "listformats": True, "noplaylist": True}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.extract_info(args.url, download=False)
+            ydl.extract_info(normalize_url(args.url), download=False)
     except Exception as e:  # noqa: BLE001
         fail(f"Could not list formats: {str(e).splitlines()[0]}\n  Check the link, or run: dl update")
     say("\nLink saved. Next:  dl get 720   |   dl id <ID from table>")

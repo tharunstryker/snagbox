@@ -108,6 +108,12 @@ def default_dir() -> Path:
     return Path.home() / "Downloads"
 
 
+# ------------------------------------------------------------------ links ---
+def normalize_url(url: str) -> str:
+    """Use pornhub.org for pornhub.com links (.org works where .com fails)."""
+    return re.sub(r"^(https?://(?:[\w-]+\.)?pornhub)\.com(?=[/:?#]|$)", r"\1.org", url.strip(), flags=re.I)
+
+
 # ------------------------------------------------------ yt-dlp base options ---
 def js_runtimes() -> Optional[dict]:
     """YouTube needs a JavaScript runtime. Use whichever of deno/node/bun is installed."""
@@ -341,7 +347,7 @@ def download(
     vid: Optional[str] = None
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = _first_entry(ydl.extract_info(url, download=False))
+            info = _first_entry(ydl.extract_info(normalize_url(url), download=False))
             vid = info.get("id")
             if limits.max_size:
                 est = _estimate_size(info)
@@ -393,7 +399,7 @@ def probe(url: str, cookies: Optional[str] = None) -> dict:
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = _first_entry(ydl.extract_info(url, download=False))
+            info = _first_entry(ydl.extract_info(normalize_url(url), download=False))
     except BaseException as exc:  # noqa: BLE001
         if isinstance(exc, KeyboardInterrupt):
             raise
