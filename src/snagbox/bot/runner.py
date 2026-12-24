@@ -19,6 +19,7 @@ from yt_dlp.utils import DownloadError
 
 from ..core import (
     BlockedError,
+    GeoBlockedError,
     LimitError,
     NetworkError,
     download,
@@ -178,6 +179,10 @@ class JobRunner:
                 return
             self.stats.failed += 1
             await io.edit(limit_message(e), retry_rows())
+            return
+        except GeoBlockedError as e:
+            self.stats.failed += 1
+            await io.edit(limit_message(e))
             return
         except BlockedError as e:
             self.stats.failed += 1

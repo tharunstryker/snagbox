@@ -15,6 +15,7 @@ from . import __version__
 from .core import (
     normalize_url,
     BlockedError,
+    GeoBlockedError,
     LimitError,
     Limits,
     NetworkError,
@@ -27,6 +28,9 @@ from .core import (
     is_termux,
     js_runtimes,
     cookies_path,
+    has_impersonate,
+    proxy_url,
+    redact_proxy,
     ydl_base_opts,
     limit_message,
     list_files,
@@ -99,6 +103,8 @@ def run_guarded(fn, limits: Limits):
     except KeyboardInterrupt:
         say("\n⏹ Stopped. Run the same command again to resume.")
         raise SystemExit(130)
+    except GeoBlockedError as e:
+        fail(limit_message(e).replace("\n", " "))
     except BlockedError as e:
         say(limit_message(e))
         say("  Tips: switch Wi-Fi/mobile data, wait a few minutes, or pass your own cookies:")
@@ -119,9 +125,11 @@ def run_guarded(fn, limits: Limits):
 def cmd_fm(args):
     import yt_dlp
 
+    args.url = normalize_url(args.url)   # same link handling as `dl get`
+
     save_url(args.url)
     try:
-        base = ydl_base_opts(getattr(args, "cookies", None))
+        base = ydl_base_opts(getattr(args, "cookies", None), getattr(args, "proxy", None))
     except FileNotFoundError as e:
         fail(str(e))
     opts = {**base, "listformats": True, "noplaylist": True}
@@ -136,7 +144,7 @@ def cmd_fm(args):
 def cmd_get(args):
     url, out, limits = resolve_url(args.url), outdir_from(args), limits_from(args)
     try:
-        path = run_guarded(lambda: download(url, fmt_for_height(args.height), out, limits, cookies=args.cookies, prefer_compat=not args.any_codec), limits)
+        path = run_guarded(lambda: download(url, fmt_for_height(args.height), out, limits, cookies=args.cookies, prefer_compat=not args.any_codec, proxy=getattr(args, 'proxy', None)), limits)
     except SystemExit as se:
         if se.code not in (0, 130) and _FORMAT_ERROR["hit"]:
             say("  Tip: run `dl fm` and pick a row with `dl id <ID>`")
@@ -147,7 +155,7 @@ def cmd_get(args):
 def cmd_id(args):
     url, out, limits = resolve_url(args.url), outdir_from(args), limits_from(args)
     try:
-        path = run_guarded(lambda: download(url, args.format, out, limits, cookies=args.cookies, prefer_compat=not args.any_codec), limits)
+        path = run_guarded(lambda: download(url, args.format, out, limits, cookies=args.cookies, prefer_compat=not args.any_codec, proxy=getattr(args, 'proxy', None)), limits)
     except SystemExit as se:
         if se.code not in (0, 130) and _FORMAT_ERROR["hit"]:
             say("  Tips:")
@@ -208,7 +216,7 @@ def cmd_queue(args):
         for i, u in enumerate(urls, 1):
             say(f"\n[{i}/{len(urls)}] {u}")
             try:
-                download(u, fmt, out, limits, cookies=args.cookies, prefer_compat=not args.any_codec)
+                download(u, fmt, out, limits, cookies=args.cookies, prefer_compat=not args.any_codec, proxy=getattr(args, 'proxy', None))
                 ok += 1
             except KeyboardInterrupt:
                 say("\n⏹ Stopped.")
@@ -294,7 +302,7 @@ def cmd_bot(args):
 
 
 def cmd_update(args):
-    pkgs = ["yt-dlp", "yt-dlp-ejs"]
+    pkgs = ["yt-dlp[default,curl-cffi]" if not is_termux() else "yt-dlp", "yt-dlp-ejs"]
     try:
         import gdown  # noqa: F401
 
@@ -341,6 +349,12 @@ def cmd_doctor(args):
         ok("yt-dlp-ejs (YouTube challenge solver)")
     else:
         no("yt-dlp-ejs missing: pip install -U yt-dlp-ejs")
+    if has_impersonate():
+        ok("curl_cffi (browser impersonation)")
+    else:
+        say("· curl_cffi not installed (some sites need it): pip install \"yt-dlp[default,curl-cffi]\"")
+    px = proxy_url()
+    say(f"· proxy: {redact_proxy(px)}" if px else "· proxy: none (set SNAGBOX_PROXY if Colab IP is geo-blocked)")
     cf = cookies_path()
     say(f"· cookies: {cf}" if cf else "· cookies: none (only needed if YouTube shows a bot check)")
     d = outdir_from(args)
@@ -368,6 +382,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--dir", help="download folder (default: auto, or env SNAGBOX_DIR)")
     common.add_argument("--cookies", metavar="FILE", help="cookies.txt (for bot checks / logins)")
+    common.add_argument("--proxy", metavar="URL", help="HTTP/SOCKS5 proxy URL (or env SNAGBOX_PROXY)")
 
     limits = argparse.ArgumentParser(add_help=False)
     limits.add_argument("--max-time", type=float, default=0, metavar="MIN", help="cancel after MIN minutes")

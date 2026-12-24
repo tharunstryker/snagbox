@@ -1,0 +1,5 @@
+.env
+*.txt
+.git
+__pycache__/
+*.conf

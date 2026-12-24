@@ -27,13 +27,19 @@ def _get(name: str, default=None):
 get_setting = _get   # public: env var first, then Colab Secrets
 
 
+def bot_workdir() -> Path:
+    """The bot's OWN scratch folder. It gets wiped on startup, so it must never be
+    the user's Downloads folder itself."""
+    return default_dir() / ".snagbox-bot"
+
+
 @dataclass
 class BotConfig:
     token: str
     api_id: int
     api_hash: str
     owners: set
-    dir: Path = field(default_factory=default_dir)
+    dir: Path = field(default_factory=lambda: bot_workdir())
     limits: Limits = field(default_factory=Limits.bot)
     max_upload: int = 2000 * 1024**2     # Telegram bots: about 2 GB per file
     upload_timeout: float = 900.0        # seconds
@@ -60,9 +66,18 @@ def load_config() -> BotConfig:
         raise ConfigError("OWNER_ID is empty.")
 
     cfg = BotConfig(token=need["BOT_TOKEN"], api_id=api_id, api_hash=need["API_HASH"], owners=owners)
+    def number(name, default):
+        try:
+            return float(_get(name, default))
+        except (TypeError, ValueError):
+            raise ConfigError(f"{name} must be a number.") from None
+
     lim = cfg.limits
-    lim.max_total = float(_get("SNAGBOX_MAX_TOTAL", 10)) * 60        # minutes
-    lim.stall = float(_get("SNAGBOX_STALL", 60))                     # seconds
-    lim.max_size = int(float(_get("SNAGBOX_MAX_SIZE_MB", 2000)) * 1024**2)
-    cfg.upload_timeout = float(_get("SNAGBOX_UPLOAD_TIMEOUT", 15)) * 60
+    lim.max_total = number("SNAGBOX_MAX_TOTAL", 10) * 60        # minutes
+    lim.stall = number("SNAGBOX_STALL", 60)                     # seconds
+    lim.max_size = int(number("SNAGBOX_MAX_SIZE_MB", 2000) * 1024**2)
+    cfg.upload_timeout = number("SNAGBOX_UPLOAD_TIMEOUT", 15) * 60
+    px = _get("SNAGBOX_PROXY")
+    if px and not os.environ.get("SNAGBOX_PROXY"):
+        os.environ["SNAGBOX_PROXY"] = str(px).strip()
     return cfg

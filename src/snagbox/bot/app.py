@@ -5,10 +5,11 @@ import asyncio
 import logging
 import os
 import shutil
+import signal
 import time
 from pathlib import Path
 
-from ..core import cookies_path, human_size
+from ..core import cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
 from .config import BotConfig, ConfigError, load_config
 from .logic import SessionStore, card_text, extract_url, parse_cb, quality_rows
 from .runner import JobRunner, Stats
@@ -19,6 +20,7 @@ log = logging.getLogger("snagbox.bot")
 HELP = (
     "👋 Send me a link and I'll show quality buttons.\n\n"
     "/cancel – stop the running download\n"
+    "/proxy – set or clear an HTTP/SOCKS5 proxy (fixes Colab geo-blocks)\n"
     "/stats – status of this bot\n"
     "/id – show your Telegram ID\n\n"
     "If YouTube says \"bot check\", send me a cookies.txt file (only you can).\n"
@@ -100,6 +102,22 @@ def owner_filter(owners):
     return filters.create(_is_owner, "owner")
 
 
+async def start_health_server(port: int):
+    """Tiny 'ok' page. Web-service hosts (e.g. with $PORT set) require an open port."""
+    async def handle(reader, writer):
+        try:
+            await asyncio.wait_for(reader.readline(), 5)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                         b"Content-Length: 2\r\nConnection: close\r\n\r\nok")
+            await writer.drain()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            writer.close()
+
+    return await asyncio.start_server(handle, "0.0.0.0", port)
+
+
 def cleanup_leftovers(directory: Path) -> None:
     if directory.is_dir():
         for p in directory.iterdir():
@@ -156,7 +174,38 @@ def build_app(cfg: BotConfig):
             f"⏱ limits: {int(lim.max_total // 60)} min total, {int(lim.stall)} s stall, "
             f"{human_size(lim.max_size)} max\n"
             f"🍪 cookies: {'yes' if cookies_path() else 'no'}\n"
+            f"🌐 proxy: {redact_proxy(proxy_url())}\n"
+            f"🎭 impersonate: {'yes' if has_impersonate() else 'no (install curl-cffi)'}\n"
             f"yt-dlp {yt_dlp.version.__version__}")
+
+    @app.on_message(filters.private & owner & filters.command("proxy"))
+    async def on_proxy(client, m):
+        parts = (m.text or "").split(None, 1)
+        cfg_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "snagbox"
+        pf = cfg_dir / "proxy.txt"
+        if len(parts) < 2 or not parts[1].strip():
+            await m.reply_text(
+                f"🌐 Proxy: {redact_proxy(proxy_url())}\n"
+                "Set one: /proxy socks5://host:port  (or http://user:pass@host:port)\n"
+                "Clear: /proxy off"
+            )
+            return
+        val = parts[1].strip()
+        if val.lower() in ("off", "clear", "none", "reset"):
+            pf.unlink(missing_ok=True)
+            os.environ.pop("SNAGBOX_PROXY", None)
+            await m.reply_text("🌐 Proxy cleared.")
+            return
+        if "://" not in val:
+            await m.reply_text("Include the scheme, e.g. socks5://host:port or http://host:port")
+            return
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        pf.write_text(val + "\n", encoding="utf-8")
+        try:
+            pf.chmod(0o600)
+        except OSError:
+            pass
+        await m.reply_text(f"🌐 Proxy saved: {redact_proxy(val)}")
 
     @app.on_message(filters.private & owner & filters.document)
     async def on_cookies(client, m):
@@ -187,11 +236,15 @@ def build_app(cfg: BotConfig):
         try:
             info = await asyncio.to_thread(probe, url)
         except Exception as e:  # noqa: BLE001
-            from ..core import BlockedError, NetworkError, limit_message
+            from ..core import BlockedError, GeoBlockedError, NetworkError, limit_message
             from .runner import short_error
 
             if isinstance(e, (BlockedError, NetworkError)):
-                extra = "\nSend me a cookies.txt file to sign in." if isinstance(e, BlockedError) else ""
+                extra = (
+                    "\nSend me a cookies.txt file to sign in."
+                    if isinstance(e, BlockedError) and not isinstance(e, GeoBlockedError)
+                    else ""
+                )
                 await status.edit_text(limit_message(e) + extra)
             else:
                 await status.edit_text(f"✗ {short_error(e)}")
@@ -250,24 +303,44 @@ async def run_forever(cfg: BotConfig = None) -> None:
     cfg.dir.mkdir(parents=True, exist_ok=True)
     cleanup_leftovers(cfg.dir)
     app, _, _ = build_app(cfg)
+    health = None
+    port = os.environ.get("PORT")
+    if port:
+        try:
+            health = await start_health_server(int(port))
+        except (OSError, ValueError) as e:
+            log.warning("health server not started on PORT=%s: %s", port, e)
     await app.start()
     try:
         me = await app.get_me()
         log.info("Bot @%s is running. Owner IDs: %s", me.username, sorted(cfg.owners))
-        print(f"✓ Bot @{me.username} is running. Send it a link. (Stop this cell to stop the bot.)")
+        print(f"✓ Bot @{me.username} is running. Send it a link. (Ctrl+C or stop the cell to quit.)")
         await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        print("\n⏹ Bot stopped.")
     finally:
+        if health:
+            health.close()
         await app.stop()
+
+
+async def _serve() -> None:
+    """Script/server entry: also stop cleanly on SIGTERM (Docker, systemd, cloud hosts)."""
+    try:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+    except (NotImplementedError, RuntimeError):  # Windows
+        pass
+    await run_forever()
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("pyrogram").setLevel(logging.WARNING)
     try:
-        asyncio.run(run_forever())
+        asyncio.run(_serve())
     except ConfigError as e:
         print(f"✗ {e}")
         return 2
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):  # includes SIGTERM while connecting
         print("\n⏹ Bot stopped.")
     return 0

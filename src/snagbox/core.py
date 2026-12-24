@@ -4,6 +4,7 @@ Nothing in here prints or asks questions, so a bot can reuse it as-is.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import shutil
@@ -38,6 +39,10 @@ class BlockedError(Exception):
     """The site refused this connection (bot check, rate limit)."""
 
 
+class GeoBlockedError(BlockedError):
+    """The site geo-blocked or age-gated this IP (common on US Colab servers)."""
+
+
 class NetworkError(Exception):
     """Could not reach the site at all (DNS failure, no internet)."""
 
@@ -64,6 +69,11 @@ def limit_message(err: Exception) -> str:
     """User-facing text for a failed download (used by the bot, handy in the CLI)."""
     if isinstance(err, NetworkError):
         return "📡 Couldn't reach the site. Check your internet and try again."
+    if isinstance(err, GeoBlockedError):
+        return (
+            "🌍 This site geo-blocked or age-gated this server's IP (common on US Colab VMs).\n"
+            "Use a proxy outside blocked regions (SNAGBOX_PROXY or /proxy in Telegram), or try another link."
+        )
     if isinstance(err, BlockedError):
         return "🚫 The site blocked this connection (bot check). Try another link or network, or use cookies."
     if isinstance(err, LimitError):
@@ -110,7 +120,7 @@ def default_dir() -> Path:
 
 # ------------------------------------------------------------------ links ---
 def normalize_url(url: str) -> str:
-    """Use pornhub.org for pornhub.com links (.org works where .com fails)."""
+    """Swap to a mirror domain that works where the main one fails."""
     return re.sub(r"^(https?://(?:[\w-]+\.)?pornhub)\.com(?=[/:?#]|$)", r"\1.org", url.strip(), flags=re.I)
 
 
@@ -126,16 +136,50 @@ def js_runtimes() -> Optional[dict]:
     return None
 
 
+def has_impersonate() -> bool:
+    """True if curl_cffi is installed so yt-dlp can impersonate browsers."""
+    return importlib.util.find_spec("curl_cffi") is not None
+
+
+def _config_dir() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "snagbox"
+
+
 def cookies_path(explicit: Optional[str] = None) -> Optional[Path]:
     """--cookies FILE, else env SNAGBOX_COOKIES, else ~/.config/snagbox/cookies.txt."""
     cand = explicit or os.environ.get("SNAGBOX_COOKIES")
     if cand:
         return Path(cand).expanduser()
-    cfg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "snagbox" / "cookies.txt"
+    cfg = _config_dir() / "cookies.txt"
     return cfg if cfg.is_file() else None
 
 
-def ydl_base_opts(cookies: Optional[str] = None) -> dict:
+def proxy_url(explicit: Optional[str] = None) -> Optional[str]:
+    """--proxy URL, else ~/.config/snagbox/proxy.txt (runtime override), else env SNAGBOX_PROXY."""
+    if explicit:
+        return explicit.strip() or None
+    pf = _config_dir() / "proxy.txt"
+    if pf.is_file():
+        saved = pf.read_text(encoding="utf-8").strip()
+        if saved:
+            return saved
+    env = os.environ.get("SNAGBOX_PROXY", "").strip()
+    return env or None
+
+
+def redact_proxy(url: Optional[str]) -> str:
+    """Hide username:password when displaying a proxy URL in status messages."""
+    if not url:
+        return "off"
+    p = urlparse(url)
+    if p.username or p.password:
+        host = p.hostname or ""
+        port = f":{p.port}" if p.port else ""
+        return f"{p.scheme}://***@{host}{port}"
+    return url
+
+
+def ydl_base_opts(cookies: Optional[str] = None, proxy: Optional[str] = None) -> dict:
     """Options every yt-dlp call needs (the Python API does not read yt-dlp config files)."""
     opts: dict = {}
     rt = js_runtimes()
@@ -146,6 +190,9 @@ def ydl_base_opts(cookies: Optional[str] = None) -> dict:
         if not cf.is_file():
             raise FileNotFoundError(f"cookies file not found: {cf}")
         opts["cookiefile"] = str(cf)
+    px = proxy_url(proxy)
+    if px:
+        opts["proxy"] = px
     return opts
 
 
@@ -270,6 +317,15 @@ def _classify(exc: BaseException, limits: Limits) -> BaseException:
     if inner is not exc:
         return inner
     msg = str(exc).lower()
+    if any(s in msg for s in (
+        "redirection detected",
+        "geo-restricted",
+        "geo restricted",
+        "not available in your country",
+        "age verification",
+        "verify your age",
+    )):
+        return GeoBlockedError(str(exc))
     if any(s in msg for s in ("not a bot", "sign in to confirm", "http error 429")):
         return BlockedError(str(exc))
     if any(s in msg for s in ("failed to resolve", "no address associated", "network is unreachable",
@@ -297,6 +353,43 @@ def _estimate_size(info: dict) -> int:
     return int(total)
 
 
+def _has_video(f: dict) -> bool:
+    ext = (f.get("ext") or "").lower()
+    if ext in ("mhtml", "jpg", "jpeg", "png", "webp"):
+        return False
+    return f.get("vcodec") not in (None, "none")
+
+
+def _has_audio(f: dict) -> bool:
+    ext = (f.get("ext") or "").lower()
+    if ext in ("mhtml", "jpg", "jpeg", "png", "webp"):
+        return False
+    return f.get("acodec") not in (None, "none")
+
+
+def _is_playable_format(f: dict) -> bool:
+    ext = (f.get("ext") or "").lower()
+    if ext in ("mhtml", "jpg", "jpeg", "png", "webp"):
+        return False
+    # Accept formats with video or audio, OR generic formats where codecs aren't reported
+    # as long as it has a download URL and isn't explicitly none/none.
+    v, a = f.get("vcodec"), f.get("acodec")
+    if v == "none" and a == "none":
+        return False
+    return bool(f.get("url") or f.get("manifest_url"))
+
+
+def _no_formats_message() -> str:
+    hints = []
+    if is_colab() and not proxy_url():
+        hints.append("Colab's US IP is often age-gated/geo-blocked by this site (set SNAGBOX_PROXY or /proxy)")
+    if not has_impersonate():
+        hints.append("browser impersonation (curl_cffi) is not installed")
+    if not hints:
+        hints.append("the site may have geo-blocked/age-gated this IP, or yt-dlp needs an update")
+    return "No playable video formats found: " + "; ".join(hints) + "."
+
+
 # --------------------------------------------------------------- download ---
 def download(
     url: str,
@@ -309,12 +402,13 @@ def download(
     cookies: Optional[str] = None,
     prefer_compat: bool = True,
     audio_only: bool = False,
+    proxy: Optional[str] = None,
 ) -> Path:
     """Download one video with yt-dlp.
 
     prefer_compat: prefer H.264 + AAC in an .mp4 (plays everywhere, incl. phones with no
     AV1 decoder). Set False for yt-dlp's default pick (often smaller AV1/VP9 + Opus).
- Returns the final file path.
+    Returns the final file path.
 
     Raises LimitError (timeout/stall/size/cancelled), BlockedError, NetworkError, or yt_dlp's
     DownloadError. Partial files of a failed download are cleaned up.
@@ -324,7 +418,7 @@ def download(
     outdir.mkdir(parents=True, exist_ok=True)
     watch = _Watch(limits, on_progress, cancel)
     opts = {
-        **ydl_base_opts(cookies),
+        **ydl_base_opts(cookies, proxy),
         "format": fmt,
         "outtmpl": str(outdir / "%(title).120B [%(id)s].%(ext)s"),
         "noplaylist": True,
@@ -362,6 +456,8 @@ def download(
             clean_partials(outdir, only_id=vid)
         if isinstance(exc, KeyboardInterrupt):
             raise
+        if "no video formats found" in str(exc).lower():
+            raise DownloadError(_no_formats_message()) from None
         err = _classify(exc, limits)
         if err is exc:
             raise
@@ -385,10 +481,10 @@ def pick_thumbnail(info: dict) -> Optional[str]:
     return info.get("thumbnail") or (cands[-1][3] if cands else None)
 
 
-def probe(url: str, cookies: Optional[str] = None) -> dict:
+def probe(url: str, cookies: Optional[str] = None, proxy: Optional[str] = None) -> dict:
     """Look at a link without downloading: title, duration, available heights, rough sizes."""
     opts = {
-        **ydl_base_opts(cookies),
+        **ydl_base_opts(cookies, proxy),
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -403,33 +499,31 @@ def probe(url: str, cookies: Optional[str] = None) -> dict:
     except BaseException as exc:  # noqa: BLE001
         if isinstance(exc, KeyboardInterrupt):
             raise
+        if "no video formats found" in str(exc).lower():
+            raise DownloadError(_no_formats_message()) from None
         err = _classify(exc, Limits())
         if err is exc:
             raise
         raise err from None
 
     formats = info.get("formats") or []
-    # Don't offer quality buttons when the site gave us nothing to download.
-    if not formats and not info.get("url") and info.get("live_status") != "is_upcoming":
-        raise DownloadError(
-            "No video found on this page. The site may have blocked this network, "
-            "or yt-dlp needs an update."
-        )
+    playable = [f for f in formats if _is_playable_format(f)]
+    direct_ext = (info.get("ext") or "").lower()
+    has_direct = bool(info.get("url")) and direct_ext not in ("html", "htm", "mhtml", "unknown_video")
+
+    # Don't offer a broken "Best quality" button when the site gave us no playable media
+    # (e.g. only storyboards or an age-verification interstitial).
+    if not playable and not has_direct and info.get("live_status") != "is_upcoming":
+        raise DownloadError(_no_formats_message())
 
     def size_of(f: dict) -> int:
         return int(f.get("filesize") or f.get("filesize_approx") or 0)
 
-    def has_video(f: dict) -> bool:
-        return f.get("vcodec") not in (None, "none")
-
-    def has_audio(f: dict) -> bool:
-        return f.get("acodec") not in (None, "none")
-
-    best_audio = max((size_of(f) for f in formats if has_audio(f) and not has_video(f)), default=0)
+    best_audio = max((size_of(f) for f in playable if _has_audio(f) and not _has_video(f)), default=0)
     by_height: dict = {}
-    for f in formats:
+    for f in playable:
         h = f.get("height")
-        if has_video(f) and h:
+        if _has_video(f) and h:
             by_height[h] = max(by_height.get(h, 0), size_of(f))
     heights = sorted(by_height, reverse=True)
     return {
@@ -445,7 +539,7 @@ def probe(url: str, cookies: Optional[str] = None) -> dict:
         "thumbnail": pick_thumbnail(info),
         "heights": heights,
         "sizes": {h: (sz + best_audio if sz else 0) for h, sz in by_height.items()},
-        "has_audio": any(has_audio(f) for f in formats) or not formats,
+        "has_audio": any(_has_audio(f) for f in playable) or not playable,
         "is_live": bool(info.get("is_live")),
     }
 
@@ -461,7 +555,8 @@ def fetch_file(
     limits = limits or Limits()
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    name = unquote(os.path.basename(urlparse(url).path)) or "download.bin"
+    # decode first, THEN take the last part, so "%2F" can't escape the download folder
+    name = os.path.basename(unquote(urlparse(url).path)).lstrip(".") or "download.bin"
     dest = outdir / name
     part = outdir / (name + ".part")
     have = part.stat().st_size if part.exists() else 0

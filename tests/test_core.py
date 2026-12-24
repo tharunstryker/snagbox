@@ -207,3 +207,48 @@ class TestCodecSort(unittest.TestCase):
 
         self.assertEqual(pick(None), "397+251")
         self.assertEqual(pick(["res", "vcodec:h264", "acodec:aac"]), "135+140")
+
+
+class TestGeoAndProxy(unittest.TestCase):
+    def test_geoblock_classification(self):
+        from snagbox import core
+        g1 = core._classify(
+            Exception("ERROR: [SomeSite] abc123: Redirection detected; the video may be deleted or require login"),
+            core.Limits(),
+        )
+        self.assertIsInstance(g1, core.GeoBlockedError)
+        self.assertIsInstance(g1, core.BlockedError)
+        self.assertIn("proxy", core.limit_message(g1).lower())
+
+        g2 = core._classify(Exception("To watch this video, you must verify your age"), core.Limits())
+        self.assertIsInstance(g2, core.GeoBlockedError)
+
+    def test_proxy_resolution_and_redaction(self):
+        from unittest import mock
+        from snagbox import core
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": td, "SNAGBOX_PROXY": "socks5://u:secret@1.2.3.4:1080"}, clear=False):
+                self.assertEqual(core.proxy_url(), "socks5://u:secret@1.2.3.4:1080")
+                self.assertEqual(core.redact_proxy(core.proxy_url()), "socks5://***@1.2.3.4:1080")
+                opts = core.ydl_base_opts()
+                self.assertEqual(opts["proxy"], "socks5://u:secret@1.2.3.4:1080")
+                # Explicit proxy overrides env
+                opts2 = core.ydl_base_opts(proxy="http://5.6.7.8:8080")
+                self.assertEqual(opts2["proxy"], "http://5.6.7.8:8080")
+
+    def test_probe_rejects_storyboard_only_formats(self):
+        from unittest import mock
+        from yt_dlp.utils import DownloadError
+        from snagbox import core
+
+        fake_info = {
+            "id": "xhhNggD",
+            "title": "Blocked page",
+            "formats": [
+                {"format_id": "sb0", "ext": "mhtml", "vcodec": "none", "acodec": "none", "url": "http://x/sb.mhtml"},
+            ],
+        }
+        with mock.patch.object(__import__("yt_dlp").YoutubeDL, "extract_info", return_value=fake_info):
+            with self.assertRaises(DownloadError) as cm:
+                core.probe("https://example.com/video")
+            self.assertIn("No playable video formats found", str(cm.exception))

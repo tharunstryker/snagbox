@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: snagbox
+    runtime: docker
+    plan: free   # sleeps when idle; see README
+    healthCheckPath: /
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: OWNER_ID
+        sync: false

@@ -255,7 +255,7 @@ class TestApp(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.2)
         mine = [h for hs in app.dispatcher.groups.values() for h in hs
                 if type(h).__name__ != "ConversationHandler"]      # pyrofork adds its own
-        self.assertEqual(len(mine), 8)
+        self.assertEqual(len(mine), 9)
 
     async def test_owner_filter(self):
         from types import SimpleNamespace as NS
@@ -373,3 +373,82 @@ class TestThumb(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCancelledShutdown(unittest.IsolatedAsyncioTestCase):
+    async def test_run_forever_handles_cancelled_error(self):
+        from types import SimpleNamespace as NS
+        from snagbox.bot import app as appmod
+
+        stopped = {"called": False}
+
+        class FakeApp:
+            async def start(self):
+                pass
+
+            async def get_me(self):
+                return NS(username="test_bot")
+
+            async def stop(self):
+                stopped["called"] = True
+
+        cfg = BotConfig(token="1:x", api_id=1, api_hash="h", owners={1}, dir=Path(tempfile.mkdtemp()))
+        with mock.patch.object(appmod, "build_app", return_value=(FakeApp(), Stats(), None)):
+            task = asyncio.create_task(appmod.run_forever(cfg))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            # Must complete cleanly without raising CancelledError
+            await asyncio.wait_for(task, timeout=2)
+        self.assertTrue(stopped["called"])
+
+
+class TestCleanupSafety(unittest.TestCase):
+    """Startup cleanup must never touch the user's own folders."""
+
+    def test_user_folders_survive(self):
+        from snagbox.bot.app import cleanup_leftovers
+
+        home = Path(tempfile.mkdtemp())
+        (home / "My Photos").mkdir()
+        (home / "My Photos" / "a.jpg").write_text("x")
+        with mock.patch.dict(os.environ, {"SNAGBOX_DIR": str(home)}):
+            cfg = BotConfig(token="x", api_id=1, api_hash="h", owners={1})
+        self.assertEqual(cfg.dir, home / ".snagbox-bot")
+        (cfg.dir / "oldjob").mkdir(parents=True)
+        cleanup_leftovers(cfg.dir)
+        self.assertTrue((home / "My Photos" / "a.jpg").exists())
+        self.assertFalse((cfg.dir / "oldjob").exists())
+
+
+class TestHealthServer(unittest.IsolatedAsyncioTestCase):
+    async def test_answers_200(self):
+        from snagbox.bot.app import start_health_server
+
+        srv = await start_health_server(0)
+        port = srv.sockets[0].getsockname()[1]
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"GET / HTTP/1.1\r\n\r\n")
+        data = await r.read()
+        w.close()
+        srv.close()
+        self.assertIn(b"200 OK", data)
+
+
+class TestInputSafety(unittest.TestCase):
+    def test_bad_limit_is_a_clear_error(self):
+        env = {"BOT_TOKEN": "1:x", "API_ID": "1", "API_HASH": "h", "OWNER_ID": "5", "SNAGBOX_STALL": "1min"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ConfigError):
+                load_config()
+
+    def test_direct_link_cannot_escape_folder(self):
+        import io as _io
+        from snagbox import fetch_file
+
+        class R(_io.BytesIO):
+            status, headers = 200, {"Content-Length": "2"}
+
+        out = Path(tempfile.mkdtemp())
+        with mock.patch("urllib.request.urlopen", return_value=R(b"ok")):
+            p = fetch_file("http://x/a/..%2F..%2Fevil.txt", out)
+        self.assertEqual(p, out / "evil.txt")

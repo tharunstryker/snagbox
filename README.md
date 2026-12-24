@@ -101,6 +101,68 @@ Bot commands: `/stats`, `/cancel`, `/id`. Send a `cookies.txt` file to the bot i
 
 Keep tokens in Colab Secrets or environment variables. Never commit them or paste them in a notebook cell.
 
+## Where it runs, and what may not work
+
+**Some sites do not work on Google Colab or other cloud servers**, even though the same link works on your phone or PC. Those servers are often in the US, where some sites are age-gated or region-blocked, and many sites also distrust data-center addresses. If that happens, run snagbox on **your PC, Termux, or a VPS in a region where the site is available**. A VPS or hosted platform is still a data-center address, so it can be blocked too.
+
+| Where | CLI (`dl`) | Bot (`dl bot`) | Notes |
+|---|---|---|---|
+| PC (Windows, Mac, Linux) | yes | optional | No bot needed. Bot works only while the PC is on. |
+| Termux | yes | yes | Install the bot with `pip install . pyrofork` (no `[bot]` extra). |
+| VPS | yes | yes | Best for an always-on bot. |
+| Render / Heroku / Koyeb | no | yes | See below. |
+| Colab | yes | yes | Temporary. Colab restricts web services unrelated to interactive computing and bans remote proxies, so use at your own risk. |
+
+Run the bot in **one place at a time** for each bot token.
+
+### PC, without the bot
+
+Install Python 3.9+, ffmpeg, and Node 22+ or Deno (for YouTube), then:
+
+```bash
+pip install .
+dl get 720 "URL"
+```
+
+> **Not tested:** the VPS, Render, Heroku and Koyeb setups below have **not been built or deployed yet**. The Docker image has not been built either. Treat them as a starting point, and please report what fails.
+
+### VPS (Docker)
+
+```bash
+cp .env.example .env      # fill in your values
+docker build -t snagbox .
+docker run -d --name snagbox --restart unless-stopped --env-file .env snagbox
+docker logs -f snagbox
+```
+
+### Render
+
+`render.yaml` deploys a Docker **web service**; add the four secrets in the dashboard. Free web services sleep after 15 minutes without incoming traffic, which stops the bot, have no persistent disk, and may be suspended for heavy outbound traffic. For an always-on bot use a paid plan or a VPS.
+
+### Heroku
+
+Heroku has no free tier. `heroku.yml` runs the bot as a worker:
+
+```bash
+heroku create
+heroku stack:set container
+heroku config:set BOT_TOKEN=... API_ID=... API_HASH=... OWNER_ID=...
+git push heroku main
+heroku ps:scale worker=1
+```
+
+### Koyeb
+
+Not tested. Deploy from your GitHub repo as a **Web Service** using the **Dockerfile** builder, then:
+
+1. Add `BOT_TOKEN`, `API_ID`, `API_HASH`, `OWNER_ID` as secrets.
+2. Set `PORT=8000` and expose port `8000` (HTTP), so the health check finds the bot.
+3. Run exactly one instance.
+
+A free instance (where your account offers one) scales to zero after about an hour without incoming traffic, which stops the bot, and it has very little CPU and disk. Sign-up may need a card or a paid plan, so check Koyeb's current pricing.
+
+On small instances set `SNAGBOX_MAX_SIZE_MB=500`. Check each host's acceptable-use rules before deploying.
+
 ## Troubleshooting
 
 **"Sign in to confirm you're not a bot"** (YouTube):
