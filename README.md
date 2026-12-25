@@ -22,16 +22,15 @@ List the qualities once, then download any of them without pasting the link agai
 **Termux** (Android):
 
 ```bash
-pkg install -y git
-git clone https://github.com/tharunstryker/snagbox
-cd snagbox
-bash install-termux.sh
+pkg install -y python ffmpeg aria2 nodejs termux-tools
+termux-setup-storage
+pip install snagbox
 ```
 
 **PC / Colab:**
 
 ```bash
-pip install git+https://github.com/tharunstryker/snagbox
+pip install snagbox
 ```
 
 You also need **ffmpeg** to merge video and audio (`pkg install ffmpeg`, `apt install ffmpeg`, or `brew install ffmpeg`),
@@ -97,7 +96,7 @@ Send a link, tap a quality button, the file arrives in Telegram. Direct file lin
 1. Create a bot with **@BotFather** and copy the token.
 2. Get `API_ID` and `API_HASH` from **my.telegram.org** (API development tools).
 3. Open `notebooks/colab.ipynb` in Colab, add `BOT_TOKEN`, `API_ID`, `API_HASH`, `OWNER_ID` in the 🔑 Secrets panel, and run the cells.
-   (Or anywhere else: from a clone, `pip install ".[bot]"`, set those four environment variables, run `dl bot`.)
+   (Or anywhere else: `pip install "snagbox[bot]"`, set those four environment variables, run `dl bot`.)
 
 **Setting values in Colab** (pick one):
 
@@ -132,7 +131,7 @@ Run the bot in **one place at a time** for each bot token.
 Install Python 3.9+, ffmpeg, and Node 22+ or Deno (for YouTube), then:
 
 ```bash
-pip install .
+pip install snagbox
 dl get 720 "URL"
 ```
 

@@ -3,11 +3,9 @@
 ## 1. Install
 
 ```bash
-pkg install -y git clang
-git clone https://github.com/tharunstryker/snagbox
-cd snagbox
-bash install-termux.sh
-pip install pyrofork gdown TgCrypto
+pkg install -y python ffmpeg aria2 nodejs termux-tools clang
+termux-setup-storage
+pip install snagbox pyrofork gdown TgCrypto
 ```
 
 `TgCrypto` makes uploads much faster. Never run `pip install --upgrade pip` in Termux.
@@ -71,7 +69,5 @@ Run `dl help` to see them all.
 ## Update
 
 ```bash
-cd ~/snagbox
-git pull
-pip install --force-reinstall --no-deps .
+pip install -U snagbox
 ```
