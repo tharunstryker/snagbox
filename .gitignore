@@ -11,3 +11,4 @@ dist/
 *.webm
 links.txt
 .env
+!src/snagbox/bot/start.mp4
