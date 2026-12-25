@@ -13,6 +13,7 @@ from yt_dlp.utils import DownloadError
 
 from . import __version__
 from .core import (
+    drive_download_url,
     normalize_url,
     BlockedError,
     GeoBlockedError,
@@ -199,7 +200,7 @@ def cmd_gd(args):
         if args.folder:
             gdown.download_folder(args.url, output=str(out), quiet=False)
         else:
-            gdown.download(args.url, output=str(out) + os.sep, fuzzy=True, quiet=False)
+            gdown.download(drive_download_url(args.url), output=str(out) + os.sep, quiet=False)
 
 
 def cmd_queue(args):
@@ -438,6 +439,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("clean", parents=[common], help="delete leftover .part/.ytdl/.aria2 files")
     s.add_argument("-y", "--yes", action="store_true")
     s.set_defaults(fn=cmd_clean)
+
+    s = sub.add_parser("help", help="show all commands")
+    s.set_defaults(fn=lambda args: p.print_help())
 
     s = sub.add_parser("bot", help="run the Telegram bot (needs snagbox[bot])")
     s.set_defaults(fn=cmd_bot)

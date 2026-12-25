@@ -23,6 +23,8 @@ from ..core import (
     LimitError,
     NetworkError,
     download,
+    fetch_file,
+    fetch_gdrive,
     fmt_for_height,
     human_size,
     limit_message,
@@ -144,8 +146,10 @@ class JobRunner:
     async def _work(self, io, sess: Session, key: str, job: Job, jobdir: Path) -> None:
         cfg, tok, info = self.cfg, sess.token, sess.info
         audio = key == "audio"
+        direct = key == "file"
+        drive = direct and bool(info.get("drive"))
         height = int(key) if key.isdigit() else None
-        label = "audio" if audio else (f"{height}p" if height else "best quality")
+        label = "audio" if audio else "file" if direct else (f"{height}p" if height else "best quality")
         fmt = fmt_for_height(height) if height else "bv*+ba/b"
 
         def retry_rows():
@@ -170,9 +174,19 @@ class JobRunner:
 
         await io.edit(progress_text("⬇️", "Downloading", label, {}), cancel_rows(tok))
         try:
-            path = await asyncio.to_thread(functools.partial(
-                download, sess.url, fmt, jobdir, limits=cfg.limits, on_progress=on_prog,
-                quiet=True, cancel=job.cancel, audio_only=audio))
+            if drive:
+                task = functools.partial(
+                    fetch_gdrive, sess.url, jobdir, limits=cfg.limits, on_progress=on_prog,
+                    cancel=job.cancel)
+            elif direct:
+                task = functools.partial(
+                    fetch_file, sess.url, jobdir, limits=cfg.limits, on_progress=on_prog,
+                    cancel=job.cancel)
+            else:
+                task = functools.partial(
+                    download, sess.url, fmt, jobdir, limits=cfg.limits, on_progress=on_prog,
+                    quiet=True, cancel=job.cancel, audio_only=audio)
+            path = await asyncio.to_thread(task)
         except LimitError as e:
             if e.kind == "cancelled":
                 await io.edit("⏹ Cancelled.")
@@ -213,9 +227,9 @@ class JobRunner:
         meta = await asyncio.to_thread(media_info, path)
         meta.setdefault("duration", info.get("duration"))
         kind = "audio" if audio else ("video" if path.suffix.lower() in VIDEO_EXT else "document")
-        title = info.get("title") or "video"
-        caption = video_caption(info, label, human_size(size))
-        name = safe_name(title, path.suffix)
+        title = path.name if drive else info.get("title") or "video"
+        caption = video_caption({**info, "title": title}, label, human_size(size))
+        name = safe_name(Path(title).stem if direct else title, path.suffix)
 
         await io.edit(progress_text("⬆️", "Uploading", label, {"done": 0, "total": size, "percent": 0}),
                       cancel_rows(tok))
@@ -228,11 +242,21 @@ class JobRunner:
                 asyncio.run_coroutine_threadsafe(
                     io.edit(progress_text("⬆️", "Uploading", label, p), cancel_rows(tok)), loop)
 
+        # Watch Cancel from here too: a frozen upload never calls its progress callback.
+        send = asyncio.ensure_future(
+            io.send(path, kind, caption, name, meta, up_prog, job.cancel.is_set))
+        deadline = loop.time() + cfg.upload_timeout
         try:
-            await asyncio.wait_for(
-                io.send(path, kind, caption, name, meta, up_prog, job.cancel.is_set),
-                timeout=cfg.upload_timeout)
-        except asyncio.TimeoutError:
+            while not send.done() and not job.cancel.is_set() and loop.time() < deadline:
+                await asyncio.wait([send], timeout=0.5)
+        finally:
+            timed_out = not send.done() and not job.cancel.is_set()
+            if not send.done():
+                send.cancel()
+                await asyncio.wait([send], timeout=5)
+        if send.done() and not send.cancelled() and send.exception() and not job.cancel.is_set():
+            raise send.exception()
+        if timed_out:
             self.stats.failed += 1
             await io.edit("⏱ The upload took too long, so I cancelled it.\nTry a lower quality.", retry_rows())
             return

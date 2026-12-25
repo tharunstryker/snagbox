@@ -5,6 +5,18 @@ Runs on **Termux**, **Linux/Mac/Windows** and **Google Colab** from the same cod
 
 List the qualities once, then download any of them without pasting the link again.
 
+**[Termux bot setup →](https://github.com/tharunstryker/snagbox/blob/main/TERMUX.md)**
+
+## Features
+
+- Pick a quality from a table or tap a button, with H.264 MP4 by default.
+- Direct file links and Google Drive files, in the terminal and the bot.
+- Google Drive folders and batch downloads from a text file (terminal).
+- List, delete and clean up downloads.
+- Private, owner-only Telegram bot with progress, cancel, queue and a restart message.
+- Time, stall and size limits.
+- Works on Termux, Linux, Mac, Windows and Colab.
+
 ## Install
 
 **Termux** (Android):
@@ -19,14 +31,12 @@ bash install-termux.sh
 **PC / Colab:**
 
 ```bash
-pip install snagbox          # after it is published to PyPI
-# or, from a clone:
-pip install .
+pip install git+https://github.com/tharunstryker/snagbox
 ```
 
 You also need **ffmpeg** to merge video and audio (`pkg install ffmpeg`, `apt install ffmpeg`, or `brew install ffmpeg`),
 and for **YouTube** a JavaScript runtime: `pkg install nodejs` on Termux (or deno/node/bun elsewhere). `dl doctor` checks both.
-Optional: `pip install "snagbox[gdrive]"` for Google Drive links.
+Optional: `pip install gdown` for Google Drive links.
 
 > Termux tip: never run `pip install --upgrade pip` there. It is blocked on purpose.
 
@@ -52,6 +62,8 @@ dl rm                               # pick files by number and delete
 | `dl clean [-y]` | Delete leftover `.part` / `.ytdl` / `.aria2` files |
 | `dl update` | Update yt-dlp (and gdown) |
 | `dl doctor` | Check that everything works |
+| `dl help` | Show all commands |
+| `dl bot` | Run the Telegram bot |
 
 Downloads go to `~/storage/downloads` on Termux, `/content/downloads` on Colab and `~/Downloads` elsewhere.
 Change it with `--dir PATH` or the `SNAGBOX_DIR` environment variable.
@@ -80,12 +92,12 @@ When a limit is hit the partial files are deleted. By default the CLI has no lim
 ## Telegram bot (private, owner-only)
 
 Run snagbox as your own bot, e.g. on Google Colab (fast network, no phone storage used).
-Send a link, tap a quality button, the file arrives in Telegram. Only the Telegram IDs in `OWNER_ID` can use it; everyone else is silently ignored.
+Send a link, tap a quality button, the file arrives in Telegram. Direct file links (`.zip`, `.apk`, `.pdf`, `.mp4` and so on) get a single **Download file** button, and so do public Google Drive file links (needs `gdown`; on Termux run `pip install gdown`). Drive folders are CLI only (`dl gd URL --folder`). Only the Telegram IDs in `OWNER_ID` can use it; everyone else is silently ignored.
 
 1. Create a bot with **@BotFather** and copy the token.
 2. Get `API_ID` and `API_HASH` from **my.telegram.org** (API development tools).
 3. Open `notebooks/colab.ipynb` in Colab, add `BOT_TOKEN`, `API_ID`, `API_HASH`, `OWNER_ID` in the 🔑 Secrets panel, and run the cells.
-   (Or anywhere else: `pip install "snagbox[bot]"`, set those four environment variables, run `dl bot`.)
+   (Or anywhere else: from a clone, `pip install ".[bot]"`, set those four environment variables, run `dl bot`.)
 
 **Setting values in Colab** (pick one):
 
@@ -108,7 +120,7 @@ Keep tokens in Colab Secrets or environment variables. Never commit them or past
 | Where | CLI (`dl`) | Bot (`dl bot`) | Notes |
 |---|---|---|---|
 | PC (Windows, Mac, Linux) | yes | optional | No bot needed. Bot works only while the PC is on. |
-| Termux | yes | yes | Install the bot with `pip install . pyrofork` (no `[bot]` extra). |
+| Termux | yes | yes | See [Termux setup](https://github.com/tharunstryker/snagbox/blob/main/TERMUX.md). |
 | VPS | yes | yes | Best for an always-on bot. |
 | Render / Heroku / Koyeb | no | yes | See below. |
 | Colab | yes | yes | Temporary. Colab restricts web services unrelated to interactive computing and bans remote proxies, so use at your own risk. |

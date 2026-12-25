@@ -6,6 +6,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Optional
+from urllib.parse import unquote, urlparse
 
 from ..core import human_size
 
@@ -17,6 +18,31 @@ SESSION_TTL = 30 * 60
 def extract_url(text: Optional[str]) -> Optional[str]:
     m = URL_RE.search(text or "")
     return m.group(0).rstrip(").,]>") if m else None
+
+
+# Links ending in one of these are plain files: no yt-dlp, no quality picker.
+FILE_EXT = frozenset(
+    ".zip .rar .7z .tar .gz .xz .iso .apk .exe .msi .deb .pdf .epub .cbz .cbr "
+    ".doc .docx .xlsx .pptx .txt .csv .jpg .jpeg .png .gif .webp "
+    ".mp3 .m4a .flac .wav .mp4 .mkv .webm .mov .avi".split()
+)
+
+
+def direct_file_name(url: str) -> Optional[str]:
+    """The file name if the link points straight at a file, else None."""
+    name = unquote(urlparse(url).path).rsplit("/", 1)[-1].lstrip(".")
+    dot = name.rfind(".")
+    return name if dot > 0 and name[dot:].lower() in FILE_EXT else None
+
+
+def drive_link(url: str) -> Optional[str]:
+    """'file' or 'folder' for a Google Drive link, else None."""
+    u = urlparse(url)
+    if u.hostname not in ("drive.google.com", "drive.usercontent.google.com"):
+        return None
+    if "/folders/" in u.path:
+        return "folder"
+    return "file" if "/file/d/" in u.path or "id=" in u.query else None
 
 
 # ---------------------------------------------------------------- sessions ---
@@ -78,6 +104,8 @@ def pick_heights(heights: list, below: Optional[int] = None, limit: int = 6) -> 
 def quality_rows(token: str, info: dict, below: Optional[int] = None, audio: bool = True) -> list:
     """Rows of (label, callback_data). Quality buttons, then audio, then close."""
     rows: list = []
+    if info.get("direct"):
+        return [[("📥 Download file", cb(token, "file"))], [("✖ Close", cb(token, "x"))]]
     heights = pick_heights(info.get("heights") or [], below)
     buttons = []
     for h in heights:

@@ -11,11 +11,12 @@ from pathlib import Path
 
 from ..core import cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
 from .config import BotConfig, ConfigError, load_config
-from .logic import SessionStore, card_text, extract_url, parse_cb, quality_rows
+from .logic import SessionStore, card_text, direct_file_name, drive_link, extract_url, parse_cb, quality_rows
 from .runner import JobRunner, Stats
 from .thumb import fetch_thumbnail
 
 log = logging.getLogger("snagbox.bot")
+START_GIF = Path(__file__).with_name("start.mp4")
 
 HELP = (
     "👋 Send me a link and I'll show quality buttons.\n\n"
@@ -154,6 +155,12 @@ def build_app(cfg: BotConfig):
 
     @app.on_message(filters.private & owner & filters.command(["start", "help"]))
     async def on_start(client, m):
+        if m.command[0] == "start":
+            try:
+                await client.send_animation(m.chat.id, str(START_GIF), caption=HELP)
+                return
+            except Exception as e:  # noqa: BLE001 - fall back to plain text
+                log.warning("start GIF not sent: %s", e)
         await m.reply_text(HELP)
 
     @app.on_message(filters.private & owner & filters.command("cancel"))
@@ -232,6 +239,19 @@ def build_app(cfg: BotConfig):
         if not url:
             await m.reply_text("Send me a link 🙂")
             return
+        kind = drive_link(url)
+        if kind == "folder":
+            await m.reply_text("📁 Drive folders aren't supported in the bot yet. Send a single file link.")
+            return
+        if kind == "file":
+            sess = sessions.new(url, {"title": "Google Drive file", "direct": True, "drive": True}, m.chat.id)
+            await m.reply_text("📄 Google Drive file", reply_markup=_markup(quality_rows(sess.token, sess.info)))
+            return
+        filename = direct_file_name(url)
+        if filename:
+            sess = sessions.new(url, {"title": filename, "direct": True}, m.chat.id)
+            await m.reply_text(f"📄 {filename[:200]}", reply_markup=_markup(quality_rows(sess.token, sess.info)))
+            return
         status = await m.reply_text("🔎 Checking link…")
         try:
             info = await asyncio.to_thread(probe, url)
@@ -272,7 +292,11 @@ def build_app(cfg: BotConfig):
             return
         token, key = parsed
         if key == "c":
-            await q.answer("Cancelling…" if runner.cancel_token(token) else "Nothing to cancel.")
+            text = "Cancelling…" if runner.cancel_token(token) else "Nothing to cancel."
+            try:
+                await q.answer(text)
+            except Exception as e:  # noqa: BLE001 - a late tap expires, the cancel still counts
+                log.debug("answer failed: %s", e)
             return
         if key == "x":
             sessions.drop(token)
@@ -315,6 +339,11 @@ async def run_forever(cfg: BotConfig = None) -> None:
         me = await app.get_me()
         log.info("Bot @%s is running. Owner IDs: %s", me.username, sorted(cfg.owners))
         print(f"✓ Bot @{me.username} is running. Send it a link. (Ctrl+C or stop the cell to quit.)")
+        for owner_id in cfg.owners:
+            try:
+                await app.send_message(owner_id, "✅ Bot restarted")
+            except Exception as e:  # noqa: BLE001 - e.g. owner never opened the chat
+                log.warning("restart message not sent: %s", e)
         await asyncio.Event().wait()
     except asyncio.CancelledError:
         print("\n⏹ Bot stopped.")

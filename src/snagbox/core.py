@@ -10,6 +10,8 @@ import re
 import shutil
 import socket
 import sys
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -595,3 +597,73 @@ def fetch_file(
         if e.code == 429:
             raise BlockedError(str(e)) from None
         raise
+
+
+# gdown runs in its own process so a cancel or a time limit can really stop it.
+_GDOWN = """
+import os, sys
+try:
+    import gdown
+except ImportError:
+    sys.exit(3)
+url, out = sys.argv[1], sys.argv[2] + os.sep
+try:
+    path = gdown.download(url, output=out, quiet=True)
+except Exception as e:
+    print("REASON:", " ".join(str(e).split()))
+    sys.exit(1)
+sys.exit(0 if path else 1)
+"""
+
+
+def drive_download_url(url: str) -> str:
+    """Turn a share link (/file/d/ID/view) into the download form every gdown version accepts."""
+    m = re.search(r"/file/d/([\w-]+)", url) or re.search(r"[?&]id=([\w-]+)", url)
+    if not m:
+        return url
+    key = re.search(r"[?&]resourcekey=([\w-]+)", url)
+    return f"https://drive.google.com/uc?id={m.group(1)}" + (f"&resourcekey={key.group(1)}" if key else "")
+
+
+def fetch_gdrive(
+    url: str,
+    outdir: Path,
+    limits: Optional[Limits] = None,
+    on_progress: Optional[Progress] = None,
+    cancel: Optional[threading.Event] = None,
+    command: Optional[list] = None,
+) -> Path:
+    """Download one public Google Drive file into an EMPTY folder, with limits."""
+    limits = limits or Limits()
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    watch = _Watch(limits, on_progress, cancel)
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(
+            [*(command or [sys.executable, "-c", _GDOWN]), drive_download_url(url), str(outdir)],
+            stdout=log, stderr=log,
+        )
+        try:
+            while True:
+                code = proc.poll()
+                done = sum(p.stat().st_size for p in outdir.glob("*") if p.is_file())
+                if limits.max_size and done > limits.max_size:
+                    raise LimitError("size", _gb_or_mb(done))
+                if code is not None:
+                    break
+                watch.hook({"status": "downloading", "downloaded_bytes": done})
+                time.sleep(0.5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        log.seek(0)
+        output = log.read().decode("utf-8", "replace")
+    if code == 3:
+        raise DownloadError("Google Drive support is missing. Run: pip install gdown")
+    files = [p for p in outdir.iterdir() if p.is_file() and not _is_partial(p.name)]
+    if code != 0 or not files:
+        reason = re.findall(r"^REASON: (.+)$", output, re.M)
+        raise DownloadError("Drive didn't give me the file. "
+                            + (reason[-1][:150] if reason else "Check it's shared as 'Anyone with the link'."))
+    return max(files, key=lambda p: p.stat().st_size)
