@@ -9,16 +9,12 @@ List the qualities once, then download any of them without pasting the link agai
 
 ## Features
 
-- Pick a quality from a table or tap a button, with H.264 MP4 by default.
-- Direct file links and Google Drive files, in the terminal and the bot.
-- Google Drive and Mega public files and folders, and batch downloads from a text file.
-- Channel or PM upload, thumbnails, screenshots and automatic splitting of large files.
-- Page scanner for unsupported sites: `dl sniff PAGE_URL`, or just send the link to the bot.
-- Optional real-browser scan (Colab, PC) that presses play and catches the stream: `pip install "snagbox[browser]" && playwright install --with-deps chromium`.
-- List, delete and clean up downloads.
-- Private, owner-only Telegram bot with progress, cancel, queue and a restart message.
-- Time, stall and size limits.
+- Download from yt-dlp sites, direct links, Google Drive and Mega (files and folders).
+- Stream finder for unsupported pages, with an optional real browser.
+- Private Telegram bot with channel upload, thumbnails, screenshots, queue and large-file splitting.
 - Works on Termux, Linux, Mac, Windows and Colab.
+
+**[See all features →](https://github.com/tharunstryker/snagbox/blob/main/feature.md)**
 
 ## Install
 
