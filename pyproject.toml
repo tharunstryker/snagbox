@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "snagbox"
-version = "0.7.0"
+version = "0.7.1"
 description = "Phone-first downloader built on yt-dlp. Works on Termux, PC and Colab."
 readme = "README.md"
 requires-python = ">=3.9"

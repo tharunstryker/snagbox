@@ -476,7 +476,7 @@ def build_app(cfg: BotConfig):
                 title, streams = await asyncio.to_thread(sniff.find_streams, url)
                 if not streams:
                     await status.edit_text(
-                        f"✗ {short_error(e)}\nI found no stream in the page either. If a browser app shows "
+                        f"✗ {short_error(e)}\nI found no video stream in the page (preview clips are skipped). If a browser app shows "
                         "you the stream link, send: stream-link | page-link")
                 else:
                     await status.edit_text(f"🎯 Found {len(streams)} stream(s) on: {title[:150]}")

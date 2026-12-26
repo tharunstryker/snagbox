@@ -18,13 +18,15 @@ class TestSniff(unittest.TestCase):
     def test_finds_streams_through_an_iframe(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "index.html").write_text(
-                '<title>My  clip</title><video src="low.mp4"></video><iframe src="player.html"></iframe>')
+                '<title>My  clip</title><video src="low.mp4"></video><video src="tiny.mp4"></video><video src="x_preview.mp4"></video><iframe src="player.html"></iframe>')
             Path(d, "player.html").write_text(
                 '<script>var f={"file":"https:\\/\\/cdn.example\\/v\\/master.m3u8?t=1&u=2"}</script>')
             srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=d))
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
                 base = f"http://127.0.0.1:{srv.server_port}"
+                Path(d, "low.mp4").write_bytes(b"x" * (2 * 1024 * 1024))
+                Path(d, "tiny.mp4").write_bytes(b"x" * 100)
                 title, streams = sniff.find_streams(base + "/index.html")
             finally:
                 srv.shutdown()
