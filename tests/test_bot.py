@@ -99,7 +99,7 @@ class TestConfig(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             cfg = load_config()
         self.assertEqual(cfg.owners, {5, 6})
-        self.assertEqual(cfg.limits.max_total, 600)
+        self.assertEqual(cfg.limits.max_total, 3600)
 
     def test_bad_number(self):
         env = {"BOT_TOKEN": "1:x", "API_ID": "abc", "API_HASH": "h", "OWNER_ID": "5"}
@@ -173,11 +173,12 @@ class TestRunner(AsyncBase):
         self.assertEqual(self.io.sent, [])
         self.assertFalse(self.runner.is_active(self.sess.token))
 
-    async def test_too_big_for_telegram(self):
+    async def test_too_big_for_telegram_is_split(self):
         self.make(max_upload=1000)
         await self.runner.run(self.io, self.sess, "480")
-        self.assertIn("Too big for Telegram", self.io.last)
-        self.assertEqual(self.io.sent, [])
+        self.assertGreater(len(self.io.sent), 1)
+        self.assertTrue(self.io.sent[0]["name"].endswith(".001"))
+        self.assertEqual(self.io.sent[0]["kind"], "document")
         self.assertFalse((self.tmp / self.sess.token).exists())
 
     async def test_queue_full(self):

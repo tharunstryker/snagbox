@@ -8,11 +8,15 @@ import shutil
 import signal
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
+from .. import drive, mega
 from ..core import cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
 from .config import BotConfig, ConfigError, load_config
-from .logic import SessionStore, card_text, direct_file_name, drive_link, extract_url, parse_cb, quality_rows
-from .runner import JobRunner, Stats
+from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows
+from .media import make_thumb
+from .settings import SHOT_CHOICES, Settings, menu
+from .runner import JobRunner, Stats, short_error
 from .thumb import fetch_thumbnail
 
 log = logging.getLogger("snagbox.bot")
@@ -20,6 +24,8 @@ START_GIF = Path(__file__).with_name("start.mp4")
 
 HELP = (
     "👋 Send me a link and I'll show quality buttons.\n\n"
+    "/settings – destination, thumbnail, upload type, screenshots\n"
+    "/queue – see and cancel waiting jobs\n"
     "/cancel – stop the running download\n"
     "/proxy – set or clear an HTTP/SOCKS5 proxy (fixes Colab geo-blocks)\n"
     "/stats – status of this bot\n"
@@ -40,8 +46,9 @@ def _markup(rows):
 class PyroIO:
     """Adapter between the JobRunner and one Telegram status message."""
 
-    def __init__(self, client, message):
+    def __init__(self, client, message, target=None):
         self.client, self.msg = client, message
+        self.target = target or message.chat.id   # where files go; status stays in the PM
         self._last_text = None
 
     async def edit(self, text, rows=None):
@@ -72,18 +79,23 @@ class PyroIO:
             except Exception:  # noqa: BLE001 - a progress bar must never break an upload
                 pass
 
-        chat = self.msg.chat.id
+        chat, thumb = self.target, meta.get("thumb")
         if kind == "video":
             await self.client.send_video(
-                chat, str(path), caption=caption, file_name=name, supports_streaming=True,
+                chat, str(path), caption=caption, file_name=name, supports_streaming=True, thumb=thumb,
                 duration=meta.get("duration") or 0, width=meta.get("width") or 0,
                 height=meta.get("height") or 0, progress=prog)
         elif kind == "audio":
             await self.client.send_audio(
-                chat, str(path), caption=caption, file_name=name,
+                chat, str(path), caption=caption, file_name=name, thumb=thumb,
                 duration=meta.get("duration") or 0, progress=prog)
         else:
-            await self.client.send_document(chat, str(path), caption=caption, file_name=name, progress=prog)
+            await self.client.send_document(
+                chat, str(path), caption=caption, file_name=name, thumb=thumb,
+                force_document=True, progress=prog)
+
+    async def photo(self, path, caption):
+        await self.client.send_photo(self.target, str(path), caption=caption)
 
     async def close(self):
         try:
@@ -138,7 +150,9 @@ def build_app(cfg: BotConfig):
                  in_memory=True, parse_mode=ParseMode.DISABLED)
     stats = Stats()
     sessions = SessionStore()
-    runner = JobRunner(cfg, stats)
+    settings = Settings()
+    runner = JobRunner(cfg, stats, settings)
+    waiting: dict = {}          # user id -> "channel" or "thumb"
     tasks: set = set()
 
     owner = owner_filter(cfg.owners)
@@ -162,6 +176,165 @@ def build_app(cfg: BotConfig):
             except Exception as e:  # noqa: BLE001 - fall back to plain text
                 log.warning("start GIF not sent: %s", e)
         await m.reply_text(HELP)
+
+    async def channel_problem(client, chat_id):
+        """None if the bot can post in the channel, else a short reason."""
+        from pyrogram.enums import ChatMemberStatus
+
+        try:
+            member = await client.get_chat_member(chat_id, "me")
+        except Exception as e:  # noqa: BLE001
+            log.debug("channel check failed: %s", e)
+            return "I can't reach it. Was I removed?"
+        if member.status == ChatMemberStatus.OWNER:
+            return None
+        if member.status != ChatMemberStatus.ADMINISTRATOR:
+            return "I'm not an admin there."
+        rights = member.privileges
+        if rights and rights.can_post_messages is False:
+            return "I don't have the 'Post messages' permission."
+        return None
+
+    def main_menu(user):
+        return menu(settings.get(user), settings.thumb_path(user).is_file())
+
+    async def dest_screen(client, user):
+        s = settings.get(user)
+        text = "📤 Upload destination\n\n"
+        if not s["channel"]:
+            text += "Now: your private chat."
+        else:
+            problem = await channel_problem(client, s["channel"])
+            text += (f"⚠️ Channel lost: {s['channel_title']}\n{problem}\nAdd me again, or change the destination."
+                     if problem else f"Now: channel “{s['channel_title']}” ✅")
+        return text, [[("💬 My PM", "s:pm"), ("📢 Channel", "s:channel")], [("⬅️ Back", "s:main")]]
+
+    @app.on_message(filters.private & owner & filters.command("settings"))
+    async def on_settings(client, m):
+        waiting.pop(m.from_user.id, None)
+        text, rows = main_menu(m.from_user.id)
+        await m.reply_text(text, reply_markup=_markup(rows))
+
+    @app.on_message(filters.private & owner & filters.command("queue"))
+    async def on_queue(client, m):
+        jobs = runner.queue()
+        if not jobs:
+            await m.reply_text("The queue is empty.")
+            return
+        lines = [f"{n}. {'▶️' if running else '⏳'} {title[:70]}" for n, (_, title, running) in enumerate(jobs, 1)]
+        rows = [[(f"⏹ Cancel {n}", f"q:{token}:c")] for n, (token, _, _) in enumerate(jobs, 1)]
+        await m.reply_text("🧾 Queue\n\n" + "\n".join(lines), reply_markup=_markup(rows))
+
+    @app.on_callback_query(owner & filters.regex(r"^s:"))
+    async def on_setting(client, q):
+        user, action = q.from_user.id, q.data[2:]
+        await q.answer()
+        waiting.pop(user, None)
+        back = [("⬅️ Back", "s:main")]
+        if action == "close":
+            await q.message.delete()
+            return
+        if action == "dest":
+            text, rows = await dest_screen(client, user)
+        elif action == "pm":
+            settings.set(user, channel=None, channel_title="")
+            text, rows = await dest_screen(client, user)
+        elif action == "channel":
+            waiting[user] = "channel"
+            text = ("📢 1. Add me to your channel as an admin, with 'Post messages' on.\n"
+                    "2. Then send me the channel ID (like -1001234567890), or forward the last "
+                    "message from the channel with the forward tag.")
+            rows = [[("⬅️ Back", "s:dest")]]
+        elif action.startswith("thumb"):
+            if action == "thumb:add":
+                waiting[user] = "thumb"
+                text, rows = "🖼 Send me the picture to use as thumbnail (as a photo).", [[("⬅️ Back", "s:thumb")]]
+            else:
+                if action.startswith("thumb:"):
+                    mode = action.split(":")[1]
+                    if mode == "remove":
+                        settings.thumb_path(user).unlink(missing_ok=True)
+                        mode = "auto"
+                    settings.set(user, thumb=mode)
+                now = settings.get(user)["thumb"]
+                saved = settings.thumb_path(user).is_file()
+                mark = lambda k, t: (("✅ " if now == k else "") + t, f"s:thumb:{k}")
+                text = f"🖼 Thumbnail\n\nAutomatic takes a frame from the video.\nSaved picture: {'yes' if saved else 'no'}"
+                rows = [[mark("auto", "Automatic"), mark("off", "Off")]]
+                if saved:
+                    rows.append([mark("custom", "My picture"), ("🗑 Remove it", "s:thumb:remove")])
+                rows += [[("➕ Set my picture", "s:thumb:add")], back]
+        elif action.startswith("shots"):
+            if ":" in action:
+                value = int(action.split(":")[1])
+                if value in SHOT_CHOICES:
+                    settings.set(user, shots=value)
+            now = settings.get(user)["shots"]
+            text = "📸 Screenshots sent after each video:"
+            rows = [[(("✅ " if now == n else "") + (str(n) if n else "Off"), f"s:shots:{n}") for n in SHOT_CHOICES], back]
+        else:
+            if action == "as":
+                settings.set(user, as_doc=not settings.get(user)["as_doc"])
+            text, rows = main_menu(user)
+        try:
+            await q.message.edit_text(text, reply_markup=_markup(rows))
+        except Exception as e:  # noqa: BLE001 - "not modified" and the like
+            log.debug("settings edit failed: %s", e)
+
+    # Runs before the other handlers while /settings is waiting for a channel or picture.
+    @app.on_message(filters.private & owner, group=-1)
+    async def on_waiting(client, m):
+        user = m.from_user.id
+        want = waiting.get(user)
+        if not want or (m.text or "").startswith("/"):
+            return
+        if want == "thumb":
+            is_image = m.photo or (m.document and (m.document.mime_type or "").startswith("image/"))
+            if not is_image:
+                await m.reply_text("Send a picture, or go back in /settings.")
+            else:
+                settings.folder.mkdir(parents=True, exist_ok=True)
+                raw = settings.folder / f"thumb-{user}-raw.jpg"
+                await m.download(file_name=str(raw))
+                done = await asyncio.to_thread(make_thumb, raw, settings.thumb_path(user))
+                raw.unlink(missing_ok=True)
+                if done:
+                    waiting.pop(user, None)
+                    settings.set(user, thumb="custom")
+                    text, rows = main_menu(user)
+                    await m.reply_text("✅ Thumbnail saved.\n\n" + text, reply_markup=_markup(rows))
+                else:
+                    await m.reply_text("I couldn't convert that picture. Is ffmpeg installed?")
+        else:
+            chat = getattr(m, "forward_from_chat", None) or getattr(
+                getattr(m, "forward_origin", None), "chat", None)
+            raw = (m.text or "").strip()
+            chat_id = chat.id if chat else int(raw) if raw.startswith("-100") and raw[1:].isdigit() else None
+            if chat_id is None:
+                await m.reply_text("Send the ID starting with -100, or forward a channel message.")
+            else:
+                problem = await channel_problem(client, chat_id)
+                if problem:
+                    await m.reply_text(f"⚠️ {problem}\nFix that, then send it again.")
+                else:
+                    info = await client.get_chat(chat_id)
+                    waiting.pop(user, None)
+                    settings.set(user, channel=chat_id, channel_title=info.title or str(chat_id))
+                    text, rows = main_menu(user)
+                    await m.reply_text("✅ Channel connected.\n\n" + text, reply_markup=_markup(rows))
+        m.stop_propagation()
+
+    @app.on_chat_member_updated()
+    async def on_membership(client, update):
+        chat = update.chat
+        me = client.me.id if client.me else None
+        member = update.new_chat_member or update.old_chat_member
+        if not chat or not member or not member.user or member.user.id != me:
+            return
+        for user in cfg.owners:
+            s = settings.get(user)
+            if s["channel"] == chat.id and await channel_problem(client, chat.id):
+                await client.send_message(user, f"⚠️ Channel lost: {s['channel_title']}. Check /settings.")
 
     @app.on_message(filters.private & owner & filters.command("cancel"))
     async def on_cancel(client, m):
@@ -239,13 +412,16 @@ def build_app(cfg: BotConfig):
         if not url:
             await m.reply_text("Send me a link 🙂")
             return
-        kind = drive_link(url)
-        if kind == "folder":
-            await m.reply_text("📁 Drive folders aren't supported in the bot yet. Send a single file link.")
-            return
-        if kind == "file":
-            sess = sessions.new(url, {"title": "Google Drive file", "direct": True, "drive": True}, m.chat.id)
-            await m.reply_text("📄 Google Drive file", reply_markup=_markup(quality_rows(sess.token, sess.info)))
+        source = drive if drive.parse(url) else mega if urlparse(url).hostname in ("mega.nz", "mega.co.nz") else None
+        if source:
+            status = await m.reply_text("🔎 Reading the link… folders can take a moment.")
+            try:
+                listing = await asyncio.to_thread(source.resolve, url)
+            except Exception as e:  # noqa: BLE001
+                await status.edit_text(f"✗ {short_error(e)}")
+                return
+            sess = sessions.new(url, {"title": listing.title, "direct": True, "listing": listing}, m.chat.id)
+            await status.edit_text(listing_card(listing), reply_markup=_markup(quality_rows(sess.token, sess.info)))
             return
         filename = direct_file_name(url)
         if filename:
@@ -257,7 +433,6 @@ def build_app(cfg: BotConfig):
             info = await asyncio.to_thread(probe, url)
         except Exception as e:  # noqa: BLE001
             from ..core import BlockedError, GeoBlockedError, NetworkError, limit_message
-            from .runner import short_error
 
             if isinstance(e, (BlockedError, NetworkError)):
                 extra = (
@@ -313,8 +488,14 @@ def build_app(cfg: BotConfig):
         if runner.is_active(token):
             await q.answer("Already running.")
             return
+        channel = settings.get(q.from_user.id)["channel"]
+        if channel:
+            problem = await channel_problem(client, channel)
+            if problem:
+                await q.answer(f"Channel lost. {problem} Check /settings.", show_alert=True)
+                return
         await q.answer("Starting…")
-        t = asyncio.create_task(runner.run(PyroIO(client, q.message), sess, key))
+        t = asyncio.create_task(runner.run(PyroIO(client, q.message, channel), sess, key))
         tasks.add(t)
         t.add_done_callback(tasks.discard)
 

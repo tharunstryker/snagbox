@@ -3,9 +3,9 @@
 ## 1. Install
 
 ```bash
-pkg install -y python ffmpeg aria2 nodejs termux-tools clang
+pkg install -y python ffmpeg aria2 nodejs termux-tools clang python-cryptography
 termux-setup-storage
-pip install snagbox pyrofork gdown TgCrypto
+pip install snagbox pyrofork TgCrypto
 ```
 
 `TgCrypto` makes uploads much faster. Never run `pip install --upgrade pip` in Termux.
@@ -57,10 +57,12 @@ Press Ctrl+C to stop. Run the bot in only one place at a time.
 | `/help` | Help text |
 | `/id` | Your Telegram ID |
 | `/stats` | Uptime, counts, free space, limits |
+| `/settings` | Destination (PM or channel), thumbnail, video or file, screenshots |
+| `/queue` | Waiting jobs, with cancel buttons |
 | `/cancel` | Stop the running job |
 | `/proxy URL` or `/proxy off` | Set or clear a proxy |
 
-Send a link to download it. Send `cookies.txt` if YouTube shows a bot check.
+Send a link to download it. Drive and Mega folder links show the file count and size first. Files over 2 GB arrive in parts; join them with `cat name.0* > name`. Send `cookies.txt` if YouTube shows a bot check.
 
 ## Terminal commands
 

@@ -1,5 +1,4 @@
 import asyncio
-import sys
 import tempfile
 import threading
 import unittest
@@ -8,8 +7,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from snagbox.bot.config import BotConfig
-from snagbox.core import LimitError, Limits, drive_download_url, fetch_gdrive
-from snagbox.bot.logic import Session, direct_file_name, drive_link, quality_rows
+from snagbox.bot.logic import Session, direct_file_name, quality_rows
 from snagbox.bot.runner import JobRunner, Stats
 
 
@@ -56,43 +54,6 @@ class TestDirect(unittest.TestCase):
             self.assertEqual(io.sent, ("document", "a.zip", b"hello"), io.texts)
 
 
-def fake(code):
-    return [sys.executable, "-c", "import sys, time, pathlib; out = pathlib.Path(sys.argv[2]); " + code]
-
-
-class TestDrive(unittest.TestCase):
-    def test_detect(self):
-        self.assertEqual(drive_link("https://drive.google.com/file/d/abc/view"), "file")
-        self.assertEqual(drive_link("https://drive.google.com/open?id=abc"), "file")
-        self.assertEqual(drive_link("https://drive.google.com/drive/folders/abc"), "folder")
-        self.assertIsNone(drive_link("https://example.com/file/d/abc"))
-
-    def run_fake(self, code, **kw):
-        with tempfile.TemporaryDirectory() as d:
-            path = fetch_gdrive("u", Path(d), command=fake(code), **kw)
-            return path.name, path.read_bytes()
-
-    def test_success(self):
-        self.assertEqual(self.run_fake("(out / 'a.bin').write_bytes(b'ok')"), ("a.bin", b"ok"))
-
-    def test_refused(self):
-        with self.assertRaises(Exception) as c:
-            self.run_fake("sys.exit(1)")
-        self.assertIn("Anyone with the link", str(c.exception))
-
-    def test_cancel_stops_process(self):
-        stop = threading.Event()
-        stop.set()
-        with self.assertRaises(LimitError) as c:
-            self.run_fake("time.sleep(30)", cancel=stop)
-        self.assertEqual(c.exception.kind, "cancelled")
-
-    def test_too_big(self):
-        with self.assertRaises(LimitError) as c:
-            self.run_fake("(out / 'a').write_bytes(b'x' * 100)", limits=Limits(max_size=10))
-        self.assertEqual(c.exception.kind, "size")
-
-
 class FrozenIO(IO):
     """An upload that hangs and never reports progress."""
     def __init__(self, job_cancel):
@@ -121,14 +82,3 @@ class TestFrozenUpload(unittest.TestCase):
                 srv.server_close()
             self.assertIn("Cancelled", io.texts[-1])
             self.assertEqual(runner.pending, 0)
-
-
-class TestDriveUrl(unittest.TestCase):
-    def test_share_link(self):
-        self.assertEqual(drive_download_url("https://drive.google.com/file/d/a-B_1/view?usp=drivesdk"),
-                         "https://drive.google.com/uc?id=a-B_1")
-
-    def test_reason_is_shown(self):
-        with tempfile.TemporaryDirectory() as d, self.assertRaises(Exception) as c:
-            fetch_gdrive("u", Path(d), command=fake("print('REASON: quota exceeded'); sys.exit(1)"))
-        self.assertIn("quota exceeded", str(c.exception))

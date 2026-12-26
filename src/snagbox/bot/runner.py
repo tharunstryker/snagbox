@@ -17,6 +17,7 @@ from typing import Optional
 
 from yt_dlp.utils import DownloadError
 
+from .. import drive, mega
 from ..core import (
     BlockedError,
     GeoBlockedError,
@@ -24,16 +25,17 @@ from ..core import (
     NetworkError,
     download,
     fetch_file,
-    fetch_gdrive,
     fmt_for_height,
     human_size,
     limit_message,
 )
 from .config import BotConfig
-from .logic import Session, Throttle, cancel_rows, progress_text, quality_rows, video_caption
+from .media import VIDEO_EXT, make_thumb, part_count, screenshots, write_part
+from .settings import DEFAULTS
+from .logic import (Session, Throttle, cancel_rows, fmt_duration, quality_rows, status_text,
+                    video_caption)
 
 log = logging.getLogger("snagbox.bot")
-VIDEO_EXT = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
 
 
 @dataclass
@@ -48,6 +50,7 @@ class Job:
     def __init__(self, token: str):
         self.token = token
         self.cancel = threading.Event()
+        self.title = ""
 
 
 def media_info(path: Path) -> dict:
@@ -80,7 +83,8 @@ def short_error(e: Exception) -> str:
 
 
 class JobRunner:
-    def __init__(self, cfg: BotConfig, stats: Stats):
+    def __init__(self, cfg: BotConfig, stats: Stats, settings=None):
+        self.settings = settings
         self.cfg = cfg
         self.stats = stats
         self.current: Optional[Job] = None
@@ -109,6 +113,10 @@ class JobRunner:
             return True
         return False
 
+    def queue(self) -> list:
+        """[(token, title, running)] in the order they will run."""
+        return [(t, j.title, j is self.current) for t, j in self.jobs.items()]
+
     # ---- main entry
     async def run(self, io, sess: Session, key: str) -> None:
         cfg = self.cfg
@@ -116,6 +124,7 @@ class JobRunner:
             await io.edit("⏳ Too many jobs waiting. Try again in a minute.", quality_rows(sess.token, sess.info))
             return
         job = Job(sess.token)
+        job.title = str(sess.info.get("title") or sess.url)
         self.jobs[sess.token] = job
         self.pending += 1
         jobdir = cfg.dir / sess.token
@@ -147,104 +156,171 @@ class JobRunner:
         cfg, tok, info = self.cfg, sess.token, sess.info
         audio = key == "audio"
         direct = key == "file"
-        drive = direct and bool(info.get("drive"))
+        listing = info.get("listing") if direct else None
         height = int(key) if key.isdigit() else None
         label = "audio" if audio else "file" if direct else (f"{height}p" if height else "best quality")
         fmt = fmt_for_height(height) if height else "bv*+ba/b"
+        opts = self.settings.get(sess.chat_id) if self.settings else dict(DEFAULTS)
+        where = opts["channel_title"] if opts["channel"] else "PM"
 
         def retry_rows():
             rows = quality_rows(tok, info, below=height, audio=False) if height else []
             return rows if len(rows) > 1 else None
 
         cfg.dir.mkdir(parents=True, exist_ok=True)
-        est = (info.get("sizes") or {}).get(height) or 0
-        free = shutil.disk_usage(cfg.dir).free
-        if free < max(200 * 1024**2, int(est * 1.5)):
-            await io.edit(f"💾 Not enough disk space ({human_size(free)} free). Pick a lower quality.",
-                          retry_rows())
-            return
-
+        items = listing.items if listing else [None]
+        count, all_bytes = len(items), listing.size if listing else 0
         loop = asyncio.get_running_loop()
-        dthr = Throttle(3)
+        before, failures = 0, []
 
-        def on_prog(p: dict) -> None:  # worker thread
-            if dthr.allow():
-                asyncio.run_coroutine_threadsafe(
-                    io.edit(progress_text("⬇️", "Downloading", label, p), cancel_rows(tok)), loop)
-
-        await io.edit(progress_text("⬇️", "Downloading", label, {}), cancel_rows(tok))
-        try:
-            if drive:
-                task = functools.partial(
-                    fetch_gdrive, sess.url, jobdir, limits=cfg.limits, on_progress=on_prog,
-                    cancel=job.cancel)
-            elif direct:
-                task = functools.partial(
-                    fetch_file, sess.url, jobdir, limits=cfg.limits, on_progress=on_prog,
-                    cancel=job.cancel)
+        for number, item in enumerate(items, 1):
+            if job.cancel.is_set():
+                break
+            folder = jobdir / str(number)
+            name = item.name if item else str(info.get("title") or "video")
+            files = (number, count, before, all_bytes)
+            est = item.size if item else (info.get("sizes") or {}).get(height) or 0
+            need = max(200 * 1024**2, int(est + min(est, cfg.max_upload)))
+            free = shutil.disk_usage(cfg.dir).free
+            if free < need:
+                problem = f"💾 Not enough disk space ({human_size(free)} free)."
             else:
-                task = functools.partial(
-                    download, sess.url, fmt, jobdir, limits=cfg.limits, on_progress=on_prog,
-                    quiet=True, cancel=job.cancel, audio_only=audio)
-            path = await asyncio.to_thread(task)
-        except LimitError as e:
-            if e.kind == "cancelled":
-                await io.edit("⏹ Cancelled.")
-                return
-            self.stats.failed += 1
-            await io.edit(limit_message(e), retry_rows())
-            return
-        except GeoBlockedError as e:
-            self.stats.failed += 1
-            await io.edit(limit_message(e))
-            return
-        except BlockedError as e:
-            self.stats.failed += 1
-            await io.edit(limit_message(e) + "\nYou can also send me a cookies.txt file here.")
-            return
-        except NetworkError as e:
-            self.stats.failed += 1
-            await io.edit(limit_message(e))
-            return
-        except DownloadError as e:
-            self.stats.failed += 1
-            text = short_error(e)
-            if "format is not available" in text.lower():
-                text = f"{label} isn't available for this link."
-            await io.edit(f"✗ {text}\nTry another quality or link.", retry_rows())
-            return
+                problem, path = await self._download(
+                    io, sess, job, folder, item, name, files, fmt, audio, direct, where)
+            if problem is None:
+                before += path.stat().st_size
+                problem = await self._deliver(
+                    io, sess, job, folder, path, name, files, label, audio, direct, opts, where)
+            shutil.rmtree(folder, ignore_errors=True)
+            if job.cancel.is_set():
+                break
+            if problem:
+                failures.append((name, problem))
 
         if job.cancel.is_set():
             await io.edit("⏹ Cancelled.")
             return
-        size = path.stat().st_size
-        if size > cfg.max_upload:
+        if failures:
             self.stats.failed += 1
-            await io.edit(f"📦 Too big for Telegram ({human_size(size)}, limit {human_size(cfg.max_upload)}).\n"
-                          "Pick a lower quality.", retry_rows())
+            if count == 1:
+                await io.edit(failures[0][1], retry_rows())
+            else:
+                lines = "\n".join(f"• {n[:50]}: {e.splitlines()[0][:90]}" for n, e in failures[:8])
+                await io.edit(f"⚠️ {count - len(failures)} of {count} files uploaded.\nFailed:\n{lines}")
             return
+        self.stats.ok += 1
+        if count > 1:
+            await io.edit(f"✅ Done: {count} files • {human_size(before)}\n📤 To: {where}")
+        else:
+            await io.close()
 
-        meta = await asyncio.to_thread(media_info, path)
-        meta.setdefault("duration", info.get("duration"))
-        kind = "audio" if audio else ("video" if path.suffix.lower() in VIDEO_EXT else "document")
-        title = path.name if drive else info.get("title") or "video"
-        caption = video_caption({**info, "title": title}, label, human_size(size))
-        name = safe_name(Path(title).stem if direct else title, path.suffix)
+    async def _download(self, io, sess, job, folder, item, name, files, fmt, audio, direct, where):
+        """Returns (None, path) or (error text, None)."""
+        cfg, tok = self.cfg, sess.token
+        loop = asyncio.get_running_loop()
+        throttle, started = Throttle(3), time.monotonic()
+        listing = sess.info.get("listing")
+        engine = {"drive": "Drive", "mega": "Mega"}[listing.source] if item else "direct" if direct else "yt-dlp"
 
-        await io.edit(progress_text("⬆️", "Uploading", label, {"done": 0, "total": size, "percent": 0}),
-                      cancel_rows(tok))
-        uthr = Throttle(3)
+        def text(p):
+            return status_text("Downloading", name, p, time.monotonic() - started, where, files, engine)
 
-        def up_prog(cur: int, total: int) -> None:
-            # Pyrogram calls this from a WORKER THREAD, so hand the edit to the loop thread-safely.
-            if uthr.allow():
-                p = {"done": cur, "total": total, "percent": (cur / total * 100) if total else None}
-                asyncio.run_coroutine_threadsafe(
-                    io.edit(progress_text("⬆️", "Uploading", label, p), cancel_rows(tok)), loop)
+        def on_prog(p: dict) -> None:  # worker thread
+            if throttle.allow():
+                asyncio.run_coroutine_threadsafe(io.edit(text(p), cancel_rows(tok)), loop)
 
+        await io.edit(text({}), cancel_rows(tok))
+        kw = dict(limits=cfg.limits, on_progress=on_prog, cancel=job.cancel)
+        if item:
+            module = drive if listing.source == "drive" else mega
+            task = functools.partial(module.fetch, item, folder, **kw)
+        elif direct:
+            task = functools.partial(fetch_file, sess.url, folder, **kw)
+        else:
+            task = functools.partial(download, sess.url, fmt, folder, quiet=True, audio_only=audio, **kw)
+        try:
+            return None, await asyncio.to_thread(task)
+        except LimitError as e:
+            return limit_message(e), None
+        except BlockedError as e:
+            extra = "" if isinstance(e, GeoBlockedError) else "\nYou can also send me a cookies.txt file here."
+            return limit_message(e) + extra, None
+        except NetworkError as e:
+            return limit_message(e), None
+        except DownloadError as e:
+            msg = short_error(e)
+            if "format is not available" in msg.lower():
+                msg = "That quality isn't available for this link."
+            return f"✗ {msg}\nTry another quality or link.", None
+        except Exception as e:  # noqa: BLE001 - one bad file must not end a folder job
+            log.warning("download failed: %s", e)
+            return f"✗ {short_error(e)}", None
+
+    async def _deliver(self, io, sess, job, folder, path, name, files, label, audio, direct, opts, where):
+        """Upload one downloaded file (in parts if needed), then screenshots."""
+        cfg = self.cfg
+        size = path.stat().st_size
+        ext = path.suffix.lower()
+        is_video = not audio and ext in VIDEO_EXT
+        meta = await asyncio.to_thread(media_info, path) if is_video or audio else {}
+        meta.setdefault("duration", sess.info.get("duration"))
+        parts = part_count(size, cfg.max_upload)
+
+        thumb = None
+        if opts["thumb"] == "custom" and self.settings:
+            custom = self.settings.thumb_path(sess.chat_id)
+            thumb = custom if custom.is_file() else None
+        elif opts["thumb"] == "auto":
+            thumb = await asyncio.to_thread(make_thumb, path, folder / "thumb.jpg", meta.get("duration"))
+        meta["thumb"] = str(thumb) if thumb else None
+
+        title = name if direct else str(sess.info.get("title") or "video")
+        final = path.name if direct else safe_name(title, path.suffix)
+        for index in range(parts):
+            if parts > 1:
+                piece = await asyncio.to_thread(write_part, path, index, cfg.max_upload)
+                kind, upload_name = "document", f"{final}.{index + 1:03d}"
+                caption = (f"{title[:700]}\nPart {index + 1} of {parts} • {human_size(piece.stat().st_size)}\n"
+                           f"Join in order: cat name.0* > name")
+            else:
+                piece, upload_name = path, final
+                kind = "audio" if audio else "video" if is_video and not opts["as_doc"] else "document"
+                caption = video_caption({**sess.info, "title": title}, label, human_size(size))
+            shown = upload_name if parts > 1 else name
+            problem = await self._send(io, sess, job, piece, kind, caption, upload_name, meta, shown, files, where)
+            if parts > 1:
+                piece.unlink(missing_ok=True)
+            if problem or job.cancel.is_set():
+                return problem
+
+        if is_video and opts["shots"] and hasattr(io, "photo"):
+            shots = await asyncio.to_thread(screenshots, path, folder, opts["shots"], meta.get("duration"))
+            for shot, at in shots:
+                if job.cancel.is_set():
+                    break
+                try:
+                    await io.photo(shot, f"📸 {fmt_duration(at) if at >= 1 else '0:00'}  •  {title[:200]}")
+                except Exception as e:  # noqa: BLE001 - the file itself is already delivered
+                    log.warning("screenshot not sent: %s", e)
+        return None
+
+    async def _send(self, io, sess, job, path, kind, caption, name, meta, shown, files, where):
+        cfg, tok = self.cfg, sess.token
+        loop = asyncio.get_running_loop()
+        throttle, started = Throttle(3), time.monotonic()
+        size = path.stat().st_size
+
+        def text(done):
+            return status_text("Uploading", shown, {"done": done, "total": size},
+                               time.monotonic() - started, where, files, "Telegram")
+
+        def up_prog(cur: int, total: int) -> None:  # may run in a worker thread
+            if throttle.allow():
+                asyncio.run_coroutine_threadsafe(io.edit(text(cur), cancel_rows(tok)), loop)
+
+        await io.edit(text(0), cancel_rows(tok))
         # Watch Cancel from here too: a frozen upload never calls its progress callback.
-        send = asyncio.ensure_future(
-            io.send(path, kind, caption, name, meta, up_prog, job.cancel.is_set))
+        send = asyncio.ensure_future(io.send(path, kind, caption, name, meta, up_prog, job.cancel.is_set))
         deadline = loop.time() + cfg.upload_timeout
         try:
             while not send.done() and not job.cancel.is_set() and loop.time() < deadline:
@@ -254,14 +330,11 @@ class JobRunner:
             if not send.done():
                 send.cancel()
                 await asyncio.wait([send], timeout=5)
-        if send.done() and not send.cancelled() and send.exception() and not job.cancel.is_set():
-            raise send.exception()
-        if timed_out:
-            self.stats.failed += 1
-            await io.edit("⏱ The upload took too long, so I cancelled it.\nTry a lower quality.", retry_rows())
-            return
         if job.cancel.is_set():
-            await io.edit("⏹ Cancelled.")
-            return
-        self.stats.ok += 1
-        await io.close()
+            return None
+        if timed_out:
+            return "⏱ The upload took too long, so I cancelled it."
+        if not send.cancelled() and send.exception():
+            log.warning("upload failed: %s", send.exception())
+            return f"✗ Upload failed: {short_error(send.exception())}"
+        return None

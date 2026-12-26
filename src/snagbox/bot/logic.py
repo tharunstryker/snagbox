@@ -35,16 +35,6 @@ def direct_file_name(url: str) -> Optional[str]:
     return name if dot > 0 and name[dot:].lower() in FILE_EXT else None
 
 
-def drive_link(url: str) -> Optional[str]:
-    """'file' or 'folder' for a Google Drive link, else None."""
-    u = urlparse(url)
-    if u.hostname not in ("drive.google.com", "drive.usercontent.google.com"):
-        return None
-    if "/folders/" in u.path:
-        return "folder"
-    return "file" if "/file/d/" in u.path or "id=" in u.query else None
-
-
 # ---------------------------------------------------------------- sessions ---
 @dataclass
 class Session:
@@ -101,6 +91,48 @@ def pick_heights(heights: list, below: Optional[int] = None, limit: int = 6) -> 
     return chosen[:limit]
 
 
+def fmt_time(sec) -> str:
+    sec = int(sec or 0)
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}h {m}m" if h else f"{m}m {s}s" if m else f"{s}s"
+
+
+def status_text(phase: str, name: str, p: dict, elapsed: float, where: str = "PM",
+                files: Optional[tuple] = None, engine: str = "") -> str:
+    """The live download/upload message. files = (number, count, bytes_before, bytes_all)."""
+    icon = "⬇️" if phase == "Downloading" else "⬆️"
+    done, total = p.get("done") or 0, p.get("total") or 0
+    pct = min(100.0, done / total * 100) if total else None
+    speed = p.get("speed") or (done / elapsed if elapsed > 1 else 0)
+    head = f"{icon} {phase}"
+    if files and files[1] > 1:
+        head += f"  •  file {files[0]} of {files[1]}"
+    lines = [head, f"📄 {name[:120]}", "",
+             f"{bar(pct, 14)}  {pct:.1f}%" if pct is not None else f"{bar(None, 14)}  …",
+             f"📦 {human_size(done)} of {human_size(total) if total else 'unknown'}",
+             f"⚡ {human_size(speed)}/s" if speed else "⚡ starting…"]
+    if speed and total > done:
+        lines.append(f"⏳ {fmt_time((total - done) / speed)} left")
+    lines.append(f"🕒 {fmt_time(elapsed)} elapsed")
+    if files and files[1] > 1:
+        lines += ["", f"🗂 {files[0] - 1} of {files[1]} files finished",
+                  f"Σ {human_size(files[2] + (done if phase == 'Downloading' else total))}"
+                  + (f" of {human_size(files[3])}" if files[3] else "")]
+    lines += ["", f"📤 To: {where}" + (f"  •  ⚙️ {engine}" if engine else "")]
+    return "\n".join(lines)
+
+
+def listing_card(listing) -> str:
+    source = {"drive": "Google Drive", "mega": "Mega"}[listing.source]
+    size = human_size(listing.size) if listing.size else "size unknown"
+    if not listing.is_folder:
+        return f"📄 {listing.title[:200]}\n📦 {size}\n🔗 {source}"
+    names = "\n".join(f"• {i.name[:50]} ({human_size(i.size) if i.size else '?'})" for i in listing.items[:8])
+    more = f"\n… and {len(listing.items) - 8} more" if len(listing.items) > 8 else ""
+    return (f"📁 {listing.title[:150]}\n🗂 {len(listing.items)} files  •  📦 {size}\n🔗 {source}\n\n{names}{more}")
+
+
 def quality_rows(token: str, info: dict, below: Optional[int] = None, audio: bool = True) -> list:
     """Rows of (label, callback_data). Quality buttons, then audio, then close."""
     rows: list = []
@@ -117,7 +149,9 @@ def quality_rows(token: str, info: dict, below: Optional[int] = None, audio: boo
     for i in range(0, len(buttons), 2):
         rows.append(buttons[i:i + 2])
     if audio and info.get("has_audio", True) and below is None:
-        rows.append([("🎧 Audio (m4a)", cb(token, "audio"))])
+        audio_size = info.get("audio_size")
+        rows.append([("🎧 Audio (m4a)" + (f" · ~{human_size(audio_size)}" if audio_size else ""),
+                      cb(token, "audio"))])
     rows.append([("✖ Close", cb(token, "x"))])
     return rows
 

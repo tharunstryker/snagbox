@@ -13,7 +13,6 @@ from yt_dlp.utils import DownloadError
 
 from . import __version__
 from .core import (
-    drive_download_url,
     normalize_url,
     BlockedError,
     GeoBlockedError,
@@ -189,18 +188,31 @@ def cmd_file(args):
     say(f"\n✓ Saved: {path}")
 
 
-def cmd_gd(args):
-    try:
-        import gdown
-    except ImportError:
-        fail("gdown not installed. Run: pip install gdown")
+def _cloud_download(module, args):
     out = outdir_from(args)
-    out.mkdir(parents=True, exist_ok=True)
-    with wake_lock():
-        if args.folder:
-            gdown.download_folder(args.url, output=str(out), quiet=False)
-        else:
-            gdown.download(drive_download_url(args.url), output=str(out) + os.sep, quiet=False)
+    try:
+        listing = module.resolve(args.url)
+        if listing.is_folder:
+            say(f"{listing.title}: {len(listing.items)} files, {human_size(listing.size)}")
+            out = out / listing.title
+        with wake_lock():
+            for i, item in enumerate(listing.items, 1):
+                say(f"[{i}/{len(listing.items)}] {item.name} ({human_size(item.size) if item.size else '?'})")
+                say(f"  saved: {module.fetch(item, out / item.folder)}")
+    except Exception as e:  # noqa: BLE001
+        fail(str(e))
+
+
+def cmd_gd(args):
+    from . import drive
+
+    _cloud_download(drive, args)
+
+
+def cmd_mega(args):
+    from . import mega
+
+    _cloud_download(mega, args)
 
 
 def cmd_queue(args):
@@ -334,11 +346,11 @@ def cmd_doctor(args):
     else:
         say("· aria2c not installed (optional, faster direct downloads)")
     try:
-        import gdown  # noqa: F401
+        import cryptography  # noqa: F401
 
-        ok("gdown")
+        ok("cryptography (Mega links)")
     except ImportError:
-        say("· gdown not installed (optional, Google Drive): pip install gdown")
+        say("· Mega links need cryptography. Termux: pkg install python-cryptography")
     rt = js_runtimes()
     if rt:
         ok(f"JavaScript runtime: {next(iter(rt))}")
@@ -424,6 +436,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("url")
     s.add_argument("--folder", action="store_true")
     s.set_defaults(fn=cmd_gd)
+
+    s = sub.add_parser("mega", parents=[common], help="public Mega file or folder link")
+    s.add_argument("url")
+    s.set_defaults(fn=cmd_mega)
 
     s = sub.add_parser("queue", parents=[common, limits, codec], help="download every link in a text file")
     s.add_argument("file")

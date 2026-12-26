@@ -43,7 +43,7 @@ class BotConfig:
     limits: Limits = field(default_factory=Limits.bot)
     max_upload: int = 2000 * 1024**2     # Telegram bots: about 2 GB per file
     upload_timeout: float = 900.0        # seconds
-    max_queue: int = 3
+    max_queue: int = 10
 
 
 def load_config() -> BotConfig:
@@ -73,10 +73,10 @@ def load_config() -> BotConfig:
             raise ConfigError(f"{name} must be a number.") from None
 
     lim = cfg.limits
-    lim.max_total = number("SNAGBOX_MAX_TOTAL", 10) * 60        # minutes
+    lim.max_total = number("SNAGBOX_MAX_TOTAL", 60) * 60        # minutes
     lim.stall = number("SNAGBOX_STALL", 60)                     # seconds
-    lim.max_size = int(number("SNAGBOX_MAX_SIZE_MB", 2000) * 1024**2)
-    cfg.upload_timeout = number("SNAGBOX_UPLOAD_TIMEOUT", 15) * 60
+    lim.max_size = int(number("SNAGBOX_MAX_SIZE_MB", 10240) * 1024**2)
+    cfg.upload_timeout = number("SNAGBOX_UPLOAD_TIMEOUT", 60) * 60
     px = _get("SNAGBOX_PROXY")
     if px and not os.environ.get("SNAGBOX_PROXY"):
         os.environ["SNAGBOX_PROXY"] = str(px).strip()
