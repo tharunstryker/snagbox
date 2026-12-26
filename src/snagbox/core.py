@@ -421,7 +421,7 @@ def download(
     opts = {
         **ydl_base_opts(cookies, proxy),
         "format": fmt,
-        "outtmpl": str(outdir / "%(title).120B [%(id)s].%(ext)s"),
+        "outtmpl": str(outdir / "%(title).120B [%(id).40B].%(ext)s"),
         "noplaylist": True,
         "concurrent_fragment_downloads": 8,
         "progress_hooks": [watch.hook],

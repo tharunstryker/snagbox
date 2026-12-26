@@ -1,5 +1,5 @@
 """snagbox: phone-first downloader built on yt-dlp."""
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 
 from .core import (  # noqa: F401
     BlockedError,
