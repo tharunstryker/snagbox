@@ -315,13 +315,7 @@ def cmd_bot(args):
 
 
 def cmd_update(args):
-    pkgs = ["yt-dlp[default,curl-cffi]" if not is_termux() else "yt-dlp", "yt-dlp-ejs"]
-    try:
-        import gdown  # noqa: F401
-
-        pkgs.append("gdown")
-    except ImportError:
-        pass
+    pkgs = ["snagbox", "yt-dlp[default,curl-cffi]" if not is_termux() else "yt-dlp", "yt-dlp-ejs"]
     raise SystemExit(subprocess.call([sys.executable, "-m", "pip", "install", "-U", *pkgs]))
 
 
@@ -462,12 +456,27 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("bot", help="run the Telegram bot (needs snagbox[bot])")
     s.set_defaults(fn=cmd_bot)
 
-    s = sub.add_parser("update", help="update yt-dlp (and gdown)")
+    s = sub.add_parser("update", help="update snagbox and yt-dlp")
     s.set_defaults(fn=cmd_update)
 
     s = sub.add_parser("doctor", parents=[common], help="check that everything works")
     s.set_defaults(fn=cmd_doctor)
     return p
+
+
+def check_for_update(args) -> None:
+    """Warn (or auto-update) on normal commands typed in a terminal. The bot does its own check."""
+    if args.fn in (cmd_update, cmd_bot) or not sys.stderr.isatty():
+        return
+    from . import updates
+
+    latest = updates.newer_version()
+    if not latest:
+        return
+    if updates.auto_update_enabled() and updates.install(latest):
+        print(f"✓ Updated to snagbox {latest}. It applies from your next command.", file=sys.stderr)
+    else:
+        print(updates.warning(latest), file=sys.stderr)
 
 
 def main(argv=None) -> int:
@@ -481,6 +490,7 @@ def main(argv=None) -> int:
     if not getattr(args, "fn", None):
         parser.print_help()
         return 0
+    check_for_update(args)
     try:
         args.fn(args)
     except KeyboardInterrupt:

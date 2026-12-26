@@ -58,6 +58,7 @@ Press Ctrl+C to stop. Run the bot in only one place at a time.
 | `/id` | Your Telegram ID |
 | `/stats` | Uptime, counts, free space, limits |
 | `/settings` | Destination (PM or channel), thumbnail, video or file, screenshots |
+| `/update` | Install a new version and restart |
 | `/queue` | Waiting jobs, with cancel buttons |
 | `/cancel` | Stop the running job |
 | `/proxy URL` or `/proxy off` | Set or clear a proxy |
@@ -73,3 +74,5 @@ Run `dl help` to see them all.
 ```bash
 pip install -U snagbox
 ```
+
+snagbox warns you when a new version is out. To install updates automatically, add `export SNAGBOX_AUTO_UPDATE=1` to `~/.snagbot.env`. To turn the check off, use `export SNAGBOX_NO_UPDATE_CHECK=1`.

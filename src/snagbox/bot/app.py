@@ -6,12 +6,13 @@ import logging
 import os
 import shutil
 import signal
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .. import drive, mega
-from ..core import cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
+from .. import drive, mega, updates
+from ..core import is_colab, cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
 from .config import BotConfig, ConfigError, load_config
 from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows
 from .media import make_thumb
@@ -26,6 +27,7 @@ HELP = (
     "👋 Send me a link and I'll show quality buttons.\n\n"
     "/settings – destination, thumbnail, upload type, screenshots\n"
     "/queue – see and cancel waiting jobs\n"
+    "/update – install a new snagbox version\n"
     "/cancel – stop the running download\n"
     "/proxy – set or clear an HTTP/SOCKS5 proxy (fixes Colab geo-blocks)\n"
     "/stats – status of this bot\n"
@@ -336,6 +338,23 @@ def build_app(cfg: BotConfig):
             if s["channel"] == chat.id and await channel_problem(client, chat.id):
                 await client.send_message(user, f"⚠️ Channel lost: {s['channel_title']}. Check /settings.")
 
+    @app.on_message(filters.private & owner & filters.command("update"))
+    async def on_update(client, m):
+        latest = await asyncio.to_thread(updates.newer_version, 0)
+        if not latest:
+            await m.reply_text("✅ No newer version found.")
+        elif runner.pending:
+            await m.reply_text("⏳ A job is running. Send /update again when it finishes.")
+        else:
+            await m.reply_text(f"⬇️ Installing snagbox {latest}…")
+            if not await asyncio.to_thread(updates.install, latest):
+                await m.reply_text("✗ Update failed. Check the terminal, or run: pip install -U snagbox")
+            elif is_colab():
+                await m.reply_text("✅ Installed. Restart the notebook to use it.")
+            else:
+                await m.reply_text("✅ Installed. Restarting…")
+                app.restart_requested.set()
+
     @app.on_message(filters.private & owner & filters.command("cancel"))
     async def on_cancel(client, m):
         await m.reply_text("⏹ Cancelling…" if runner.cancel_current() else "Nothing is running.")
@@ -499,7 +518,27 @@ def build_app(cfg: BotConfig):
         tasks.add(t)
         t.add_done_callback(tasks.discard)
 
+    app.restart_requested = asyncio.Event()
     return app, stats, runner
+
+
+async def watch_updates(app, cfg, runner) -> None:
+    """Every 12 hours: warn the owners once per new version, or install it if auto-update is on."""
+    told = None
+    while True:
+        latest = await asyncio.to_thread(updates.newer_version, 12 * 3600)
+        if latest and updates.auto_update_enabled() and not is_colab():
+            if not runner.pending and await asyncio.to_thread(updates.install, latest):
+                app.restart_requested.set()
+                return
+        if latest and latest != told:
+            told = latest
+            for owner_id in cfg.owners:
+                try:
+                    await app.send_message(owner_id, updates.warning(latest) + "\nOr send /update")
+                except Exception as e:  # noqa: BLE001
+                    log.warning("update notice not sent: %s", e)
+        await asyncio.sleep(3600)
 
 
 async def run_forever(cfg: BotConfig = None) -> None:
@@ -507,7 +546,8 @@ async def run_forever(cfg: BotConfig = None) -> None:
     cfg = cfg or load_config()
     cfg.dir.mkdir(parents=True, exist_ok=True)
     cleanup_leftovers(cfg.dir)
-    app, _, _ = build_app(cfg)
+    app, _, runner = build_app(cfg)
+    restart, watcher = False, None
     health = None
     port = os.environ.get("PORT")
     if port:
@@ -525,13 +565,19 @@ async def run_forever(cfg: BotConfig = None) -> None:
                 await app.send_message(owner_id, "✅ Bot restarted")
             except Exception as e:  # noqa: BLE001 - e.g. owner never opened the chat
                 log.warning("restart message not sent: %s", e)
-        await asyncio.Event().wait()
+        watcher = asyncio.create_task(watch_updates(app, cfg, runner))
+        await app.restart_requested.wait()
+        restart = True
     except asyncio.CancelledError:
         print("\n⏹ Bot stopped.")
     finally:
+        if watcher:
+            watcher.cancel()
         if health:
             health.close()
         await app.stop()
+    if restart:  # start again as a fresh process so the new code is loaded
+        os.execv(sys.executable, [sys.executable, "-m", "snagbox.cli", "bot"])
 
 
 async def _serve() -> None:
