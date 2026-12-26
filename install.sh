@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# termux-dl installer — run inside Termux:  bash install.sh
+# termux-dl installer — run inside Termux:  bash install.sh.
 set -e
 
 [ -n "$PREFIX" ] && [ -d "$PREFIX/bin" ] || { echo "✗ This installer is for Termux."; exit 1; }
