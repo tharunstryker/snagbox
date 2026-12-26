@@ -1,17 +1,19 @@
 """Find video streams on a page yt-dlp doesn't support.
 
-Reads the page and its embedded players for .m3u8 / .mpd / .mp4 / .webm links. It doesn't
-run JavaScript, and it doesn't touch DRM.
+Reads the page and its embedded players for .m3u8 / .mpd / .mp4 / .webm links. With Playwright installed,
+browser.py runs the page first. Neither touches DRM.
 """
 from __future__ import annotations
 
 import html
+import logging
 import re
 import urllib.request
 from urllib.parse import urljoin, urlparse
 
 MAX_PAGE = 3 * 1024 * 1024
 MAX_PAGES = 6
+log = logging.getLogger("snagbox.sniff")
 ORDER = ("m3u8", "mpd", "mp4", "webm")
 _MEDIA = r"\.(?:m3u8|mpd|mp4|webm)(?:\?[^\s\"'<>\\]*)?"
 _ABSOLUTE = re.compile(r"https?://[^\s\"'<>\\]+?" + _MEDIA + r"(?=[\s\"'<>\\]|$)", re.I)
@@ -73,6 +75,21 @@ def drop_previews(found: dict) -> list:
 
 
 def find_streams(url: str, limit: int = 8) -> tuple:
+    """Like scan_pages, but press play in a real browser first when Playwright is installed."""
+    from . import browser
+
+    if browser.available():
+        try:
+            title, found = browser.capture(url)
+            streams = drop_previews(found)
+            if streams:
+                return " ".join(title.split()) or "video", streams[:limit]
+        except Exception as e:  # noqa: BLE001 - fall back to reading the page source
+            log.warning("browser scan failed: %s", e)
+    return scan_pages(url, limit)
+
+
+def scan_pages(url: str, limit: int = 8) -> tuple:
     """(page title, [(stream url, referer)]), best kinds first. Empty list if nothing found."""
     title, found, seen = "", {}, set()
     todo = [(url, "", 0)]

@@ -27,7 +27,7 @@ class TestSniff(unittest.TestCase):
                 base = f"http://127.0.0.1:{srv.server_port}"
                 Path(d, "low.mp4").write_bytes(b"x" * (2 * 1024 * 1024))
                 Path(d, "tiny.mp4").write_bytes(b"x" * 100)
-                title, streams = sniff.find_streams(base + "/index.html")
+                title, streams = sniff.scan_pages(base + "/index.html")
             finally:
                 srv.shutdown()
                 srv.server_close()

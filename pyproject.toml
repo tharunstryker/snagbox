@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "snagbox"
-version = "0.7.1"
+version = "0.8.0"
 description = "Phone-first downloader built on yt-dlp. Works on Termux, PC and Colab."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -15,6 +15,7 @@ dependencies = ["yt-dlp", "yt-dlp-ejs"]
 
 [project.optional-dependencies]
 mega = ["cryptography"]
+browser = ["playwright"]
 bot = ["pyrofork", "TgCrypto", "cryptography", "yt-dlp[default,curl-cffi]"]
 
 [project.urls]
