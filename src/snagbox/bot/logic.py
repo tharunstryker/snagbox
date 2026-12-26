@@ -148,6 +148,12 @@ def status_text(phase: str, name: str, p: dict, elapsed: float, where: str = "PM
     return "\n".join(lines)
 
 
+def split_referer(text: str) -> Optional[str]:
+    """The page link in 'stream-link | page-link'."""
+    _, bar_, after = (text or "").partition("|")
+    return extract_url(after) if bar_ else None
+
+
 def listing_card(listing) -> str:
     source = {"drive": "Google Drive", "mega": "Mega"}[listing.source]
     size = human_size(listing.size) if listing.size else "size unknown"

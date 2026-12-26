@@ -11,10 +11,10 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .. import drive, mega, updates
+from .. import drive, mega, sniff, updates
 from ..core import is_colab, cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
 from .config import BotConfig, ConfigError, load_config
-from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows
+from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows, split_referer
 from .media import make_thumb
 from .settings import SHOT_CHOICES, Settings, menu
 from .runner import JobRunner, Stats, short_error
@@ -355,6 +355,13 @@ def build_app(cfg: BotConfig):
                 await m.reply_text("✅ Installed. Restarting…")
                 app.restart_requested.set()
 
+    async def offer_stream(m, stream, page, title, number=1):
+        sess = sessions.new(stream, {"title": title, "referer": page}, m.chat.id)
+        host = sniff.urlparse(stream).hostname or ""
+        await m.reply_text(
+            f"{number}. {sniff.kind(stream).upper()[:8]} • {host}",
+            reply_markup=_markup([[("📥 Download", f"q:{sess.token}:best")], [("✖ Close", f"q:{sess.token}:x")]]))
+
     @app.on_message(filters.private & owner & filters.command("cancel"))
     async def on_cancel(client, m):
         await m.reply_text("⏹ Cancelling…" if runner.cancel_current() else "Nothing is running.")
@@ -431,6 +438,10 @@ def build_app(cfg: BotConfig):
         if not url:
             await m.reply_text("Send me a link 🙂")
             return
+        referer = split_referer(m.text)
+        if referer:
+            await offer_stream(m, url, referer, sniff.urlparse(url).path.rsplit("/", 1)[-1] or "video")
+            return
         source = drive if drive.parse(url) else mega if urlparse(url).hostname in ("mega.nz", "mega.co.nz") else None
         if source:
             status = await m.reply_text("🔎 Reading the link… folders can take a moment.")
@@ -461,7 +472,16 @@ def build_app(cfg: BotConfig):
                 )
                 await status.edit_text(limit_message(e) + extra)
             else:
-                await status.edit_text(f"✗ {short_error(e)}")
+                await status.edit_text("🕵️ Not a supported site. Scanning the page for video streams…")
+                title, streams = await asyncio.to_thread(sniff.find_streams, url)
+                if not streams:
+                    await status.edit_text(
+                        f"✗ {short_error(e)}\nI found no stream in the page either. If a browser app shows "
+                        "you the stream link, send: stream-link | page-link")
+                else:
+                    await status.edit_text(f"🎯 Found {len(streams)} stream(s) on: {title[:150]}")
+                    for number, (stream, page) in enumerate(streams, 1):
+                        await offer_stream(m, stream, page, title, number)
             return
         if info.get("is_live"):
             await status.edit_text("📡 That's a live stream, which I can't download.")

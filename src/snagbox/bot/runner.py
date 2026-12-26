@@ -238,6 +238,8 @@ class JobRunner:
         elif direct:
             task = functools.partial(fetch_file, sess.url, folder, **kw)
         else:
+            if sess.info.get("referer"):
+                kw["referer"] = sess.info["referer"]
             task = functools.partial(download, sess.url, fmt, folder, quiet=True, audio_only=audio, **kw)
         try:
             return None, await asyncio.to_thread(task)

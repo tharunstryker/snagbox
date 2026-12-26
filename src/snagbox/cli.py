@@ -215,6 +215,34 @@ def cmd_mega(args):
     _cloud_download(mega, args)
 
 
+def cmd_sniff(args):
+    from . import sniff
+
+    if args.referer:
+        title, streams = "", [(args.url, args.referer)]
+    else:
+        title, streams = sniff.find_streams(args.url)
+    if not streams:
+        fail("No stream found in that page. Try: dl sniff STREAM_URL --referer PAGE_URL")
+    for i, (stream, _) in enumerate(streams, 1):
+        say(f"{i}. {sniff.kind(stream).upper()}  {stream}")
+    pick = args.pick or (1 if len(streams) == 1 else None)
+    if pick is None:
+        if not sys.stdin.isatty():
+            fail("Add --pick NUMBER to choose one.")
+        answer = input("Number to download: ").strip()
+        pick = int(answer) if answer.isdigit() else 0
+    if not 1 <= pick <= len(streams):
+        fail("No stream with that number.")
+    stream, page = streams[pick - 1]
+    try:
+        with wake_lock():
+            path = download(stream, "bv*+ba/b", outdir_from(args), referer=page)
+        say(f"✓ Saved: {path}")
+    except Exception as e:  # noqa: BLE001
+        fail(str(e))
+
+
 def cmd_queue(args):
     f = Path(args.file)
     if not f.is_file():
@@ -434,6 +462,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("mega", parents=[common], help="public Mega file or folder link")
     s.add_argument("url")
     s.set_defaults(fn=cmd_mega)
+
+    s = sub.add_parser("sniff", parents=[common], help="find and download video on an unsupported page")
+    s.add_argument("url", help="page link, or a stream link with --referer")
+    s.add_argument("--referer", help="the page a stream link came from")
+    s.add_argument("--pick", type=int, help="stream number to download")
+    s.set_defaults(fn=cmd_sniff)
 
     s = sub.add_parser("queue", parents=[common, limits, codec], help="download every link in a text file")
     s.add_argument("file")

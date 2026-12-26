@@ -13,6 +13,7 @@ List the qualities once, then download any of them without pasting the link agai
 - Direct file links and Google Drive files, in the terminal and the bot.
 - Google Drive and Mega public files and folders, and batch downloads from a text file.
 - Channel or PM upload, thumbnails, screenshots and automatic splitting of large files.
+- Page scanner for unsupported sites: `dl sniff PAGE_URL`, or just send the link to the bot.
 - List, delete and clean up downloads.
 - Private, owner-only Telegram bot with progress, cancel, queue and a restart message.
 - Time, stall and size limits.

@@ -65,6 +65,10 @@ Press Ctrl+C to stop. Run the bot in only one place at a time.
 
 Send a link to download it. Drive and Mega folder links show the file count and size first. Files over 2 GB arrive in parts; join them with `cat name.0* > name`. Send `cookies.txt` if YouTube shows a bot check.
 
+## Unsupported sites
+
+The bot scans the page for video streams by itself. In the terminal use `dl sniff PAGE_URL`. If a browser app gives you a stream link, send the bot `stream-link | page-link`. It can't see links that only JavaScript creates, and it doesn't handle DRM.
+
 ## Terminal commands
 
 Run `dl help` to see them all.

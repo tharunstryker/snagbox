@@ -403,6 +403,7 @@ def download(
     prefer_compat: bool = True,
     audio_only: bool = False,
     proxy: Optional[str] = None,
+    referer: Optional[str] = None,
 ) -> Path:
     """Download one video with yt-dlp.
 
@@ -432,6 +433,8 @@ def download(
         "no_warnings": quiet,
         "noprogress": quiet,
     }
+    if referer:
+        opts["http_headers"] = {**opts.get("http_headers", {}), "Referer": referer}
     if audio_only:
         opts["format"] = "ba[ext=m4a]/ba/b"
         opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a", "preferredquality": "0"}]
