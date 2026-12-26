@@ -57,11 +57,13 @@ dl rm                               # pick files by number and delete
 | `dl get HEIGHT [URL]` | Best quality up to that height (480, 720, 1080...) |
 | `dl id FORMAT [URL]` | Exact format ID(s) from the table, e.g. `136+140` |
 | `dl file URL` | Direct file link (aria2 if installed, resumable) |
-| `dl gd URL [--folder]` | Google Drive file or folder |
+| `dl gd URL` | Public Google Drive file or folder |
+| `dl mega URL` | Public Mega file or folder |
+| `dl sniff PAGE_URL` | Find and download video on an unsupported page |
 | `dl queue links.txt [HEIGHT]` | Download every link in a file |
 | `dl ls` / `dl rm` | List / delete finished files |
 | `dl clean [-y]` | Delete leftover `.part` / `.ytdl` / `.aria2` files |
-| `dl update` | Update yt-dlp |
+| `dl update` | Update snagbox and yt-dlp |
 | `dl doctor` | Check that everything works |
 | `dl help` | Show all commands |
 | `dl bot` | Run the Telegram bot |
@@ -108,9 +110,11 @@ Send a link, tap a quality button, the file arrives in Telegram. Direct file lin
 
 Do not type tokens as plain text in a cell: Colab saves cell text with the notebook, and shared notebooks expose it.
 
-Bot commands: `/stats`, `/cancel`, `/id`. Send a `cookies.txt` file to the bot if YouTube shows a bot check.
+Bot commands: `/settings` (PM or channel, thumbnail, video or file, screenshots), `/queue`, `/cancel`, `/stats`, `/update`, `/id`. Send a `cookies.txt` file to the bot if YouTube shows a bot check.
 
-**Safety limits** (so a stuck link can't freeze the bot): 10 min per download, 60 s with no data, 2 GB max, one job at a time. When one hits, the bot cancels, deletes the partial files and replies with a "try another link or a lower quality" message with buttons. Change them with `SNAGBOX_MAX_TOTAL`, `SNAGBOX_STALL`, `SNAGBOX_MAX_SIZE_MB`, `SNAGBOX_UPLOAD_TIMEOUT`.
+**Safety limits:** 60 min per download, 60 s with no data, 10 GB per file, one job at a time with up to 10 in the queue. Files over 2 GB are sent in parts. Change the limits with `SNAGBOX_MAX_TOTAL`, `SNAGBOX_STALL`, `SNAGBOX_MAX_SIZE_MB`, `SNAGBOX_UPLOAD_TIMEOUT`.
+
+snagbox warns you when a new version is out. Set `SNAGBOX_AUTO_UPDATE=1` to install updates automatically, or `SNAGBOX_NO_UPDATE_CHECK=1` to turn the check off.
 
 Keep tokens in Colab Secrets or environment variables. Never commit them or paste them in a notebook cell.
 
@@ -203,4 +207,4 @@ snagbox only wraps yt-dlp. Use it for content you own, that is in the public dom
 
 ## License
 
-MIT
+MIT © 2026 Kairo
