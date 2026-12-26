@@ -30,7 +30,8 @@ from ..core import (
     limit_message,
 )
 from .config import BotConfig
-from .media import VIDEO_EXT, make_thumb, part_count, screenshots, write_part
+from .media import (VIDEO_EXT, make_streamable, make_thumb, part_count, probe_video, screenshots,
+                    split_video, write_part)
 from .settings import DEFAULTS
 from .logic import (Session, Throttle, cancel_rows, fmt_duration, quality_rows, status_text,
                     video_caption)
@@ -264,7 +265,30 @@ class JobRunner:
         is_video = not audio and ext in VIDEO_EXT
         meta = await asyncio.to_thread(media_info, path) if is_video or audio else {}
         meta.setdefault("duration", sess.info.get("duration"))
-        parts = part_count(size, cfg.max_upload)
+        # Make videos playable before uploading; what Telegram can't play goes as an intact file.
+        playable = is_video and not opts["as_doc"]
+        segments, note = None, ""
+        probed = await asyncio.to_thread(probe_video, path) if is_video else None
+        if probed:
+            meta.update({k: probed[k] for k in ("width", "height", "duration") if probed[k]})
+        if playable and probed:
+            await io.edit(f"🛠 Preparing video for Telegram…\n📄 {name[:120]}", cancel_rows(sess.token))
+            spare = shutil.disk_usage(folder).free > size + 200 * 1024**2
+            fixed = await asyncio.to_thread(make_streamable, path, probed, job.cancel) if spare else None
+            if job.cancel.is_set():
+                return None
+            if fixed:
+                path.unlink()
+                path, size, ext = fixed, fixed.stat().st_size, ".mp4"
+            else:
+                playable = False
+                note = "\nℹ️ Sent as a file: Telegram can't play this format."
+        if size > cfg.max_upload and playable and probed:
+            if shutil.disk_usage(folder).free > size + 200 * 1024**2:
+                segments = await asyncio.to_thread(split_video, path, probed, cfg.max_upload, job.cancel)
+            if job.cancel.is_set():
+                return None
+        parts = len(segments) if segments else part_count(size, cfg.max_upload)
 
         thumb = None
         if opts["thumb"] == "custom" and self.settings:
@@ -277,17 +301,29 @@ class JobRunner:
         title = name if direct else str(sess.info.get("title") or "video")
         final = path.name if direct else safe_name(title, path.suffix)
         for index in range(parts):
-            if parts > 1:
+            piece_meta = meta
+            if segments:
+                piece = segments[index]
+                kind, upload_name = "video", piece.name
+                part_info = await asyncio.to_thread(probe_video, piece) or {}
+                part_thumb = thumb
+                if opts["thumb"] == "auto":
+                    part_thumb = await asyncio.to_thread(
+                        make_thumb, piece, folder / "partthumb.jpg", part_info.get("duration"))
+                piece_meta = {**meta, "duration": part_info.get("duration"),
+                              "thumb": str(part_thumb) if part_thumb else None}
+                caption = f"{title[:800]}\nPart {index + 1} of {parts} • {human_size(piece.stat().st_size)}"
+            elif parts > 1:
                 piece = await asyncio.to_thread(write_part, path, index, cfg.max_upload)
                 kind, upload_name = "document", f"{final}.{index + 1:03d}"
                 caption = (f"{title[:700]}\nPart {index + 1} of {parts} • {human_size(piece.stat().st_size)}\n"
                            f"Join in order: cat name.0* > name")
             else:
                 piece, upload_name = path, final
-                kind = "audio" if audio else "video" if is_video and not opts["as_doc"] else "document"
-                caption = video_caption({**sess.info, "title": title}, label, human_size(size))
+                kind = "audio" if audio else "video" if playable else "document"
+                caption = video_caption({**sess.info, "title": title}, label, human_size(size)) + note
             shown = upload_name if parts > 1 else name
-            problem = await self._send(io, sess, job, piece, kind, caption, upload_name, meta, shown, files, where)
+            problem = await self._send(io, sess, job, piece, kind, caption, upload_name, piece_meta, shown, files, where)
             if parts > 1:
                 piece.unlink(missing_ok=True)
             if problem or job.cancel.is_set():

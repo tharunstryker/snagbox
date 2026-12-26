@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 import secrets
+import shutil
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -98,28 +100,51 @@ def fmt_time(sec) -> str:
     return f"{h}h {m}m" if h else f"{m}m {s}s" if m else f"{s}s"
 
 
+_STARTED = time.monotonic()
+
+
+def system_line() -> str:
+    """Free space, memory use and uptime; whatever Android lets us read."""
+    out = []
+    try:
+        out.append(f"💽 {human_size(shutil.disk_usage(Path.home()).free)} free")
+    except OSError:
+        pass
+    try:
+        mem = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        total, free = int(mem["MemTotal"].split()[0]), int(mem["MemAvailable"].split()[0])
+        out.append(f"🧠 RAM {100 - free * 100 // total}%")
+    except (OSError, KeyError, ValueError):
+        pass
+    out.append(f"⏱ up {fmt_time(time.monotonic() - _STARTED)}")
+    return "  ·  ".join(out)
+
+
 def status_text(phase: str, name: str, p: dict, elapsed: float, where: str = "PM",
                 files: Optional[tuple] = None, engine: str = "") -> str:
     """The live download/upload message. files = (number, count, bytes_before, bytes_all)."""
-    icon = "⬇️" if phase == "Downloading" else "⬆️"
+    down = phase == "Downloading"
     done, total = p.get("done") or 0, p.get("total") or 0
     pct = min(100.0, done / total * 100) if total else None
     speed = p.get("speed") or (done / elapsed if elapsed > 1 else 0)
-    head = f"{icon} {phase}"
+    filled = int((pct or 0) / 100 * 12)
+    gauge = "🟦" if down else "🟩"
+    lines = [f"{'📥 PULLING IT IN' if down else '📤 SENDING IT OVER'}",
+             f"🎬 {name[:120]}", "",
+             gauge * filled + "⬜" * (12 - filled),
+             f"╭ {f'{pct:.1f}% complete' if pct is not None else 'working…'}",
+             f"├ 📦 {human_size(done)} of {human_size(total) if total else 'unknown'}",
+             f"├ 🚀 {human_size(speed) + '/s' if speed else 'warming up'}"]
+    left = f"{fmt_time((total - done) / speed)} left" if speed and total > done else "finishing"
+    lines.append(f"├ ⏳ {fmt_time(elapsed)} gone  ·  {left if total else 'time unknown'}")
     if files and files[1] > 1:
-        head += f"  •  file {files[0]} of {files[1]}"
-    lines = [head, f"📄 {name[:120]}", "",
-             f"{bar(pct, 14)}  {pct:.1f}%" if pct is not None else f"{bar(None, 14)}  …",
-             f"📦 {human_size(done)} of {human_size(total) if total else 'unknown'}",
-             f"⚡ {human_size(speed)}/s" if speed else "⚡ starting…"]
-    if speed and total > done:
-        lines.append(f"⏳ {fmt_time((total - done) / speed)} left")
-    lines.append(f"🕒 {fmt_time(elapsed)} elapsed")
-    if files and files[1] > 1:
-        lines += ["", f"🗂 {files[0] - 1} of {files[1]} files finished",
-                  f"Σ {human_size(files[2] + (done if phase == 'Downloading' else total))}"
-                  + (f" of {human_size(files[3])}" if files[3] else "")]
-    lines += ["", f"📤 To: {where}" + (f"  •  ⚙️ {engine}" if engine else "")]
+        moved = files[2] + (done if down else total)
+        lines.append(f"├ 🗂 file {files[0]} of {files[1]}  ·  {human_size(moved)}"
+                     + (f" of {human_size(files[3])}" if files[3] else ""))
+    if engine:
+        lines.append(f"├ ⚙️ via {engine}")
+    lines.append(f"╰ 📍 going to {where}")
+    lines += ["", system_line()]
     return "\n".join(lines)
 
 
