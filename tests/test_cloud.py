@@ -142,3 +142,15 @@ class TestSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Settings(d).set(5, shots=3, channel=-100123)
             self.assertEqual((Settings(d).get(5)["shots"], Settings(d).get(5)["channel"]), (3, -100123))
+
+
+class TestDriveEntries(unittest.TestCase):
+    def test_colab_and_docs_entries(self):
+        def entry(eid, href, name):
+            return (f'<div class="flip-entry" id="entry-{eid}"><a href="{href}">'
+                    f'<div class="flip-entry-title">{name}</div></a></div>')
+
+        page = (entry("N1", "https://colab.research.google.com/drive/N1", "bot.ipynb")
+                + entry("D1", "https://docs.google.com/document/d/D1/edit", "Notes"))
+        self.assertEqual(drive.parse_folder(page)[1],
+                         [("file", "N1", "bot.ipynb"), ("document", "D1", "Notes")])

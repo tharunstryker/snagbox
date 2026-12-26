@@ -13,6 +13,9 @@ from yt_dlp.utils import DownloadError
 from .cloud import MAX_FILES, Item, Listing, clean_name, open_url, stream
 
 
+EXPORTS = {"document": "docx", "spreadsheets": "xlsx", "presentation": "pptx"}
+
+
 def parse(url: str) -> Optional[tuple]:
     """(kind, id, resourcekey) for a Drive link, else None."""
     u = urlparse(url)
@@ -70,18 +73,18 @@ def parse_folder(page: str) -> tuple:
     """(title, [(kind, id, name)]) from Drive's embedded folder page."""
     title = re.search(r"<title>(.*?)</title>", page, re.S)
     entries = []
-    for block in re.split(r'class="flip-entry"', page)[1:]:
-        link = re.search(r'href="https://(?:drive|docs)\.google\.com/([^"]+)"', block)
+    # Each entry carries its own id. Its link may point to Drive, Docs, Colab or another Google app.
+    parts = re.split(r'id="entry-([\w-]+)"', page)
+    for eid, block in zip(parts[1::2], parts[2::2]):
         name = re.search(r'class="flip-entry-title">(.*?)</div>', block, re.S)
-        if not link or not name:
+        if not name:
             continue
-        href = html.unescape(link.group(1))
-        folder = re.search(r"folders/([\w-]+)", href)
-        file = re.search(r"file/d/([\w-]+)", href)
-        if folder:
-            entries.append(("folder", folder.group(1), html.unescape(name.group(1)).strip()))
-        elif file:
-            entries.append(("file", file.group(1), html.unescape(name.group(1)).strip()))
+        link = re.search(r'href="([^"]+)"', block)
+        href = html.unescape(link.group(1)) if link else ""
+        native = re.search(r"docs\.google\.com/(document|spreadsheets|presentation)/", href)
+        kind = "folder" if "/folders/" in href else native.group(1) if native else "file"
+        in_link = re.search(r"(?:/d|/folders)/([\w-]+)", href) or re.search(r"/drive/([\w-]+)$", href.split("?")[0])  # trust the link's id first
+        entries.append((kind, in_link.group(1) if in_link else eid, html.unescape(name.group(1)).strip()))
     return (html.unescape(title.group(1)).strip() if title else "Drive folder"), entries
 
 
@@ -94,6 +97,8 @@ def _walk(fid: str, sub: str, out: list, seen: set) -> str:
             raise DownloadError(f"That folder has more than {MAX_FILES} files.")
         if kind == "file":
             out.append(Item(clean_name(name), 0, sub, {"id": eid}))
+        elif kind in EXPORTS:  # Google Docs, Sheets and Slides have to be exported
+            out.append(Item(clean_name(f"{name}.{EXPORTS[kind]}"), 0, sub, {"id": eid, "export": kind}))
         elif eid not in seen and sub.count("/") < 5:
             _walk(eid, f"{sub}/{clean_name(name, 'folder')}".strip("/"), out, seen)
     return title
@@ -114,6 +119,8 @@ def resolve(url: str) -> Listing:
         raise DownloadError("No downloadable files found. Is the folder shared with 'Anyone with the link'?")
 
     def fill(item: Item) -> None:
+        if "export" in item.data:
+            return
         try:
             item.size = _info(item.data["id"], "")[1]
         except Exception:  # noqa: BLE001 - size stays unknown, the download will report the error
@@ -125,7 +132,15 @@ def resolve(url: str) -> Listing:
 
 
 def fetch(item: Item, outdir: Path, limits=None, on_progress=None, cancel=None) -> Path:
-    r, name = _open(item.data["id"], item.data.get("key", ""))
+    kind = item.data.get("export")
+    if kind:
+        r = open_url(f"https://docs.google.com/{kind}/d/{item.data['id']}/export?format={EXPORTS[kind]}")
+        if "text/html" in (r.headers.get("Content-Type") or ""):
+            r.close()
+            raise DownloadError("Drive wouldn't export this Google document.")
+        name = item.name
+    else:
+        r, name = _open(item.data["id"], item.data.get("key", ""))
     with r:
         total = int(r.headers.get("Content-Length") or item.size or 0)
         return stream(r, Path(outdir) / clean_name(name or item.name), total, limits, on_progress, cancel)
