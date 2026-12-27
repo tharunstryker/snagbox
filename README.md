@@ -204,4 +204,8 @@ snagbox only wraps yt-dlp. Use it for content you own, that is in the public dom
 
 ## License
 
-MIT © 2026 Kairo
+Copyright © 2026 Kairo (tharunstryker)
+
+[GNU AGPL v3.0 only](LICENSE). If you share a modified version, or let others use it over a network, you must offer them its source under the same license.
+
+Versions released earlier under MIT remain available under MIT.
