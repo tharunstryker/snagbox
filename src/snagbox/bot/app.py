@@ -17,6 +17,7 @@ from .config import BotConfig, ConfigError, load_config
 from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows, split_referer
 from .media import make_thumb
 from .settings import SHOT_CHOICES, Settings, menu
+from .turbo import install as install_turbo
 from .runner import JobRunner, Stats, short_error
 from .thumb import fetch_thumbnail
 
@@ -152,6 +153,7 @@ def build_app(cfg: BotConfig):
                  in_memory=True, parse_mode=ParseMode.DISABLED)
     stats = Stats()
     sessions = SessionStore()
+    install_turbo(app)
     settings = Settings()
     runner = JobRunner(cfg, stats, settings)
     waiting: dict = {}          # user id -> "channel" or "thumb"
