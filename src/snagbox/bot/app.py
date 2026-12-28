@@ -12,16 +12,19 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .. import drive, mega, sniff, updates
+from ..cloud import Listing
 from ..core import is_colab, cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
 from .config import BotConfig, ConfigError, load_config
-from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows, split_referer
+from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows, split_referer, extract_urls
 from .media import make_thumb
 from .settings import SHOT_CHOICES, Settings, menu
 from .turbo import install as install_turbo
+from .picker import apply as pick_apply, screen as pick_screen
 from .runner import JobRunner, Stats, short_error
 from .thumb import fetch_thumbnail
 
 log = logging.getLogger("snagbox.bot")
+MAX_LINKS = 10
 START_GIF = Path(__file__).with_name("start.mp4")
 
 HELP = (
@@ -277,6 +280,8 @@ def build_app(cfg: BotConfig):
             text = "📸 Screenshots sent after each video:"
             rows = [[(("✅ " if now == n else "") + (str(n) if n else "Off"), f"s:shots:{n}") for n in SHOT_CHOICES], back]
         else:
+            if action in ("zip", "unzip"):
+                settings.set(user, **{action: not settings.get(user)[action]})
             if action == "as":
                 settings.set(user, as_doc=not settings.get(user)["as_doc"])
             text, rows = main_menu(user)
@@ -356,6 +361,95 @@ def build_app(cfg: BotConfig):
             else:
                 await m.reply_text("✅ Installed. Restarting…")
                 app.restart_requested.set()
+
+    def folder_rows(sess):
+        rows = quality_rows(sess.token, sess.info)
+        if sess.info["listing"].is_folder:
+            rows.insert(1, [("📑 Choose files", f"p:{sess.token}:open")])
+        return rows
+
+    @app.on_callback_query(owner & filters.regex(r"^p:"))
+    async def on_pick(client, q):
+        _, token, action = q.data.split(":", 2)
+        sess = sessions.get(token)
+        if not sess or "listing" not in sess.info:
+            await q.answer("That link expired. Send it again.", show_alert=True)
+            return
+        listing = sess.info["listing"]
+        picked = sess.info.setdefault("picked", set())
+        if action == "go":
+            if not picked:
+                await q.answer("Pick at least one file.", show_alert=True)
+                return
+            chosen = Listing(listing.source, listing.title, [listing.items[i] for i in sorted(picked)], True)
+            new = sessions.new(sess.url, {"title": listing.title, "direct": True, "listing": chosen}, sess.chat_id)
+            await q.answer()
+            await q.message.edit_text(listing_card(chosen), reply_markup=_markup(folder_rows(new)))
+            return
+        page = pick_apply(action, picked, len(listing.items))
+        text, rows = pick_screen(token, listing, picked, page)
+        await q.answer()
+        try:
+            await q.message.edit_text(text, reply_markup=_markup(rows))
+        except Exception as e:  # noqa: BLE001 - "not modified"
+            log.debug("picker edit failed: %s", e)
+
+    @app.on_callback_query(owner & filters.regex(r"^r:"))
+    async def on_retry(client, q):
+        sess = sessions.get(q.data[2:])
+        failed = sess.info.get("failed") if sess else None
+        if not failed:
+            await q.answer("Nothing to retry. Send the link again.", show_alert=True)
+            return
+        old = sess.info["listing"]
+        listing = Listing(old.source, old.title, list(failed), True)
+        new = sessions.new(sess.url, {"title": old.title, "direct": True, "listing": listing}, sess.chat_id)
+        channel = settings.get(q.from_user.id)["channel"]
+        await q.answer("Retrying…")
+        task = asyncio.create_task(runner.run(PyroIO(client, q.message, channel), new, "file"))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def prepare_link(url, chat_id, key):
+        """(session, key) for one link of a batch, without asking anything."""
+        source = drive if drive.parse(url) else mega if urlparse(url).hostname in ("mega.nz", "mega.co.nz") else None
+        if source:
+            listing = await asyncio.to_thread(source.resolve, url)
+            return sessions.new(url, {"title": listing.title, "direct": True, "listing": listing}, chat_id), "file"
+        name = direct_file_name(url)
+        if name:
+            return sessions.new(url, {"title": name, "direct": True}, chat_id), "file"
+        try:
+            return sessions.new(url, await asyncio.to_thread(probe, url), chat_id), key
+        except Exception:
+            title, streams = await asyncio.to_thread(sniff.find_streams, url)
+            if not streams:
+                raise
+            return sessions.new(streams[0][0], {"title": title, "referer": streams[0][1]}, chat_id), key
+
+    batches: dict = {}          # batch token -> {"stop": bool, "current": token}
+
+    async def run_batch(client, message, batch, key, channel):
+        links, state = batch.info["links"], batches[batch.token]
+        stop = [[("⏹ Stop all", f"q:{batch.token}:c")]]
+        try:
+            for number, url in enumerate(links, 1):
+                if state["stop"]:
+                    break
+                await message.edit_text(f"🔗 Link {number} of {len(links)}", reply_markup=_markup(stop))
+                status = await message.reply_text(f"🔎 Reading link {number}…")
+                try:
+                    sess, sess_key = await prepare_link(url, batch.chat_id, key)
+                except Exception as e:  # noqa: BLE001 - go on with the next link
+                    await status.edit_text(f"✗ Link {number}: {short_error(e)}")
+                    continue
+                if state["stop"]:
+                    break
+                state["current"] = sess.token
+                await runner.run(PyroIO(client, status, channel), sess, sess_key)
+            await message.edit_text("⏹ Stopped." if state["stop"] else f"🏁 Finished {len(links)} links.")
+        finally:
+            batches.pop(batch.token, None)
 
     async def offer_stream(m, stream, page, title, number=1):
         sess = sessions.new(stream, {"title": title, "referer": page}, m.chat.id)
@@ -440,7 +534,16 @@ def build_app(cfg: BotConfig):
         if not url:
             await m.reply_text("Send me a link 🙂")
             return
+        many = extract_urls(m.text)
         referer = split_referer(m.text)
+        if len(many) > 1 and not referer:
+            many = many[:MAX_LINKS]
+            sess = sessions.new(many[0], {"title": f"{len(many)} links", "links": many}, m.chat.id)
+            rows = [[("⭐ Best", f"q:{sess.token}:best"), ("720p", f"q:{sess.token}:720")],
+                    [("480p", f"q:{sess.token}:480"), ("🎧 Audio", f"q:{sess.token}:audio")],
+                    [("✖ Close", f"q:{sess.token}:x")]]
+            await m.reply_text(f"🔗 {len(many)} links. Pick one quality for all of them:", reply_markup=_markup(rows))
+            return
         if referer:
             await offer_stream(m, url, referer, sniff.urlparse(url).path.rsplit("/", 1)[-1] or "video")
             return
@@ -453,7 +556,7 @@ def build_app(cfg: BotConfig):
                 await status.edit_text(f"✗ {short_error(e)}")
                 return
             sess = sessions.new(url, {"title": listing.title, "direct": True, "listing": listing}, m.chat.id)
-            await status.edit_text(listing_card(listing), reply_markup=_markup(quality_rows(sess.token, sess.info)))
+            await status.edit_text(listing_card(listing), reply_markup=_markup(folder_rows(sess)))
             return
         filename = direct_file_name(url)
         if filename:
@@ -507,6 +610,11 @@ def build_app(cfg: BotConfig):
             await q.answer()
             return
         token, key = parsed
+        if key == "c" and token in batches:
+            batches[token]["stop"] = True
+            runner.cancel_token(batches[token]["current"])
+            await q.answer("Stopping…")
+            return
         if key == "c":
             text = "Cancelling…" if runner.cancel_token(token) else "Nothing to cancel."
             try:
@@ -536,7 +644,14 @@ def build_app(cfg: BotConfig):
                 await q.answer(f"Channel lost. {problem} Check /settings.", show_alert=True)
                 return
         await q.answer("Starting…")
-        t = asyncio.create_task(runner.run(PyroIO(client, q.message, channel), sess, key))
+        if sess.info.get("links"):
+            if token in batches:
+                return
+            batches[token] = {"stop": False, "current": ""}
+            job = run_batch(client, q.message, sess, key, channel)
+        else:
+            job = runner.run(PyroIO(client, q.message, channel), sess, key)
+        t = asyncio.create_task(job)
         tasks.add(t)
         t.add_done_callback(tasks.discard)
 

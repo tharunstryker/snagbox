@@ -29,6 +29,7 @@ from ..core import (
     human_size,
     limit_message,
 )
+from .archive import extract, is_archive, make_zip
 from .config import BotConfig
 from .media import (VIDEO_EXT, make_streamable, make_thumb, part_count, probe_video, screenshots,
                     split_video, write_part)
@@ -172,12 +173,14 @@ class JobRunner:
         items = listing.items if listing else [None]
         count, all_bytes = len(items), listing.size if listing else 0
         loop = asyncio.get_running_loop()
-        before, failures = 0, []
+        before, failures, failed_items = 0, [], []
+        packing = bool(listing) and count > 1 and opts.get("zip")
+        pack = jobdir / "pack"
 
         for number, item in enumerate(items, 1):
             if job.cancel.is_set():
                 break
-            folder = jobdir / str(number)
+            folder = pack / item.folder if packing else jobdir / str(number)
             name = item.name if item else str(info.get("title") or "video")
             files = (number, count, before, all_bytes)
             est = item.size if item else (info.get("sizes") or {}).get(height) or 0
@@ -190,30 +193,77 @@ class JobRunner:
                     io, sess, job, folder, item, name, files, fmt, audio, direct, where)
             if problem is None:
                 before += path.stat().st_size
-                problem = await self._deliver(
-                    io, sess, job, folder, path, name, files, label, audio, direct, opts, where)
-            shutil.rmtree(folder, ignore_errors=True)
+                if not packing:
+                    problem = await self._handle(
+                        io, sess, job, folder, path, name, files, label, audio, direct, opts, where)
+            if not packing:
+                shutil.rmtree(folder, ignore_errors=True)
             if job.cancel.is_set():
                 break
             if problem:
                 failures.append((name, problem))
+                failed_items.append(item)
+
+        if packing and not job.cancel.is_set() and len(failures) < count:
+            await io.edit(f"🗜 Zipping {count - len(failures)} files…", cancel_rows(tok))
+            if shutil.disk_usage(cfg.dir).free < before + 200 * 1024**2:
+                failures.append(("zip", "💾 Not enough disk space to make the zip."))
+            else:
+                bundle = jobdir / "bundle"
+                bundle.mkdir(exist_ok=True)
+                name = safe_name(str(info.get("title") or "folder"), ".zip")
+                path = await asyncio.to_thread(make_zip, pack, bundle / name, job.cancel)
+                shutil.rmtree(pack, ignore_errors=True)
+                if not job.cancel.is_set():
+                    problem = await self._deliver(io, sess, job, bundle, path, name, (1, 1, 0, 0),
+                                                  "zip", False, True, opts, where)
+                    if problem:
+                        failures.append((name, problem))
 
         if job.cancel.is_set():
             await io.edit("⏹ Cancelled.")
             return
         if failures:
             self.stats.failed += 1
+            again = [("🔁 Retry", f"q:{tok}:{key}")]
             if count == 1:
-                await io.edit(failures[0][1], retry_rows())
+                await io.edit(failures[0][1], (retry_rows() or []) + [again])
             else:
                 lines = "\n".join(f"• {n[:50]}: {e.splitlines()[0][:90]}" for n, e in failures[:8])
-                await io.edit(f"⚠️ {count - len(failures)} of {count} files uploaded.\nFailed:\n{lines}")
+                info["failed"] = failed_items
+                rows = [[("🔁 Retry failed", f"r:{tok}")]] if failed_items else [again]
+                await io.edit(f"⚠️ {count - len(failures)} of {count} files uploaded.\nFailed:\n{lines}", rows)
             return
         self.stats.ok += 1
         if count > 1:
             await io.edit(f"✅ Done: {count} files • {human_size(before)}\n📤 To: {where}")
         else:
             await io.close()
+
+    async def _handle(self, io, sess, job, folder, path, name, files, label, audio, direct, opts, where):
+        """Deliver a download, unpacking it first if that setting is on."""
+        if not (opts.get("unzip") and is_archive(path)):
+            return await self._deliver(io, sess, job, folder, path, name, files, label, audio, direct, opts, where)
+        await io.edit(f"📂 Unpacking {name[:120]}…", cancel_rows(sess.token))
+        outdir = folder / "unpacked"
+        free = shutil.disk_usage(folder).free - 200 * 1024**2
+        try:
+            members = await asyncio.to_thread(extract, path, outdir, max(0, free), job.cancel)
+        except Exception as e:  # noqa: BLE001 - password, damaged or too big: send it as it is
+            log.warning("unpack failed: %s", e)
+            await io.edit(f"ℹ️ Couldn't unpack it ({str(e)[:100]}). Sending the archive.", cancel_rows(sess.token))
+            return await self._deliver(io, sess, job, folder, path, name, files, label, audio, direct, opts, where)
+        path.unlink()
+        for number, member in enumerate(members, 1):
+            if job.cancel.is_set():
+                return None
+            problem = await self._deliver(
+                io, sess, job, member.parent, member, member.name, (number, len(members), 0, 0),
+                label, False, True, opts, where)
+            member.unlink(missing_ok=True)
+            if problem:
+                return problem
+        return None
 
     async def _download(self, io, sess, job, folder, item, name, files, fmt, audio, direct, where):
         """Returns (None, path) or (error text, None)."""

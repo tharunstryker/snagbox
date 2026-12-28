@@ -22,6 +22,11 @@ def extract_url(text: Optional[str]) -> Optional[str]:
     return m.group(0).rstrip(").,]>") if m else None
 
 
+def extract_urls(text: Optional[str]) -> list:
+    """Every different link in a message, in order."""
+    return list(dict.fromkeys(m.rstrip(").,]>") for m in (x.group(0) for x in URL_RE.finditer(text or ""))))
+
+
 # Links ending in one of these are plain files: no yt-dlp, no quality picker.
 FILE_EXT = frozenset(
     ".zip .rar .7z .tar .gz .xz .iso .apk .exe .msi .deb .pdf .epub .cbz .cbr "

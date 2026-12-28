@@ -27,6 +27,10 @@ Folder links show the file count and total size before downloading.
 - Quality buttons with sizes where the site gives them.
 - Progress for download and upload: speed, time left, file count and destination.
 - Queue with cancel buttons (`/queue`, `/cancel`).
+- Up to 10 links in one message, one quality for all.
+- Choose which files to take from a Drive or Mega folder.
+- Send a folder as one zip, or extract zip and tar archives before upload (`/settings`).
+- Retry button, including "retry failed" for folders.
 - Upload to your private chat or a channel, with a warning if the channel is lost.
 - Thumbnails: automatic, your own picture, or off.
 - Upload videos as video or as file.

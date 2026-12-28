@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-DEFAULTS = {"channel": None, "channel_title": "", "thumb": "auto", "as_doc": False, "shots": 0}
+DEFAULTS = {"channel": None, "channel_title": "", "thumb": "auto", "as_doc": False, "shots": 0, "zip": False, "unzip": False}
 SHOT_CHOICES = (0, 1, 3, 5, 10)
 
 
@@ -43,6 +43,10 @@ def menu(s: dict, has_thumb: bool) -> tuple:
             f"\n🎞 Videos upload as: {upload}\n📸 Screenshots: {shots}")
     if s["thumb"] == "custom" and not has_thumb:
         text += "\n\n⚠️ No picture saved yet. Open Thumbnail and add one."
-    return text, [[("📤 Upload destination", "s:dest")], [("🖼 Thumbnail", "s:thumb")],
+    zipped = "One zip" if s["zip"] else "File by file"
+    unzip = "Extract" if s["unzip"] else "Keep"
+    text += f"\n🗜 Folders: {zipped}\n📂 Archives: {unzip}"
+    return text, [[(f"🗜 Folders: {zipped}", "s:zip")], [(f"📂 Archives: {unzip}", "s:unzip")],
+                  [("📤 Upload destination", "s:dest")], [("🖼 Thumbnail", "s:thumb")],
                   [(f"🎞 Upload as: {upload}", "s:as")], [(f"📸 Screenshots: {shots}", "s:shots")],
                   [("✖ Close", "s:close")]]
