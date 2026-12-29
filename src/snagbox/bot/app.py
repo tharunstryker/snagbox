@@ -458,6 +458,7 @@ def build_app(cfg: BotConfig):
                 raise
             return sessions.new(streams[0][0], {"title": title, "referer": streams[0][1]}, chat_id), key
 
+    playlists: dict = {}
     batches: dict = {}          # batch token -> {"stop": bool, "current": token}
 
     async def run_batch(client, message, batch, key, channel):
@@ -577,6 +578,25 @@ def build_app(cfg: BotConfig):
     async def on_link(client, m):
         url = extract_url(m.text)
         if not url:
+            links = playlists.get(m.chat.id)
+            text = (m.text or "").strip()
+            if links and text[:1].isdigit():
+                from ..playlist import parse_range
+                try:
+                    start, end = parse_range(text, len(links), MAX_LINKS)
+                except ValueError:
+                    await m.reply_text(f"Send a range like 1-5 (1-{len(links)}, max {MAX_LINKS})")
+                    return
+                chosen = [u for u in links[start - 1:end] if u]
+                if not chosen:
+                    await m.reply_text("Those videos are unavailable. Try another range.")
+                    return
+                playlists.pop(m.chat.id, None)
+                sess = sessions.new(chosen[0], {"title": f"{len(chosen)} videos", "links": chosen}, m.chat.id)
+                rows = [[(label, f"q:{sess.token}:{k}")] for label, k in
+                        (("Best", "best"), ("720p", "720"), ("480p", "480"), ("Audio", "audio"), ("Close", "x"))]
+                await m.reply_text(f"{len(chosen)} videos. Pick one quality:", reply_markup=_markup(rows))
+                return
             await m.reply_text("Send me a link 🙂")
             return
         many = extract_urls(m.text)
@@ -603,6 +623,18 @@ def build_app(cfg: BotConfig):
             sess = sessions.new(url, {"title": listing.title, "direct": True, "listing": listing}, m.chat.id)
             await status.edit_text(listing_card(listing), reply_markup=_markup(folder_rows(sess)))
             return
+        if "playlist" in url or "/sets/" in url:
+            from ..core import ydl_base_opts
+            from ..playlist import list_entries
+            try:
+                entries = await asyncio.to_thread(list_entries, url, ydl_base_opts(None, None))
+            except Exception as e:  # noqa: BLE001
+                await m.reply_text(f"Could not read the playlist: {short_error(e)}")
+                return
+            if entries:
+                playlists[m.chat.id] = entries
+                await m.reply_text(f"Playlist: {len(entries)} videos. Send a range like 1-5 (max {MAX_LINKS}).")
+                return
         filename = direct_file_name(url)
         if filename:
             sess = sessions.new(url, {"title": filename, "direct": True}, m.chat.id)
