@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from .. import drive, mega, sniff, updates
 from ..cloud import Listing
-from ..core import is_colab, cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
+from ..core import mirrors, set_mirrors, is_colab, cookies_path, has_impersonate, human_size, proxy_url, redact_proxy
 from .config import BotConfig, ConfigError, load_config
 from .logic import SessionStore, card_text, direct_file_name, extract_url, listing_card, parse_cb, quality_rows, split_referer, extract_urls
 from .media import make_thumb
@@ -25,12 +25,24 @@ from .thumb import fetch_thumbnail
 
 log = logging.getLogger("snagbox.bot")
 MAX_LINKS = 10
-START_GIF = Path(__file__).with_name("start.mp4")
+def start_gif(folder: Path):
+    """The GIF saved with /setgif, else SNAGBOX_START_GIF (a file path or https link), else None."""
+    saved = folder / "start.mp4"
+    if saved.is_file():
+        return str(saved)
+    value = os.environ.get("SNAGBOX_START_GIF", "").strip()
+    if value.startswith(("http://", "https://")):
+        return value
+    path = Path(value).expanduser() if value else None
+    return str(path) if path and path.is_file() else None
+
 
 HELP = (
     "👋 Send me a link and I'll show quality buttons.\n\n"
     "/settings – destination, thumbnail, upload type, screenshots\n"
     "/queue – see and cancel waiting jobs\n"
+    "/mirrors – swap a domain for a mirror\n"
+    "/setgif – choose the /start GIF\n"
     "/update – install a new snagbox version\n"
     "/cancel – stop the running download\n"
     "/proxy – set or clear an HTTP/SOCKS5 proxy (fixes Colab geo-blocks)\n"
@@ -176,9 +188,10 @@ def build_app(cfg: BotConfig):
 
     @app.on_message(filters.private & owner & filters.command(["start", "help"]))
     async def on_start(client, m):
-        if m.command[0] == "start":
+        gif = start_gif(settings.folder)
+        if m.command[0] == "start" and gif:
             try:
-                await client.send_animation(m.chat.id, str(START_GIF), caption=HELP)
+                await client.send_animation(m.chat.id, gif, caption=HELP)
                 return
             except Exception as e:  # noqa: BLE001 - fall back to plain text
                 log.warning("start GIF not sent: %s", e)
@@ -215,6 +228,16 @@ def build_app(cfg: BotConfig):
             text += (f"⚠️ Channel lost: {s['channel_title']}\n{problem}\nAdd me again, or change the destination."
                      if problem else f"Now: channel “{s['channel_title']}” ✅")
         return text, [[("💬 My PM", "s:pm"), ("📢 Channel", "s:channel")], [("⬅️ Back", "s:main")]]
+
+    @app.on_message(filters.private & owner & filters.command("setgif"))
+    async def on_setgif(client, m):
+        if (m.text or "").split()[1:] == ["off"]:
+            waiting.pop(m.from_user.id, None)
+            (settings.folder / "start.mp4").unlink(missing_ok=True)
+            await m.reply_text("Saved start GIF removed.")
+        else:
+            waiting[m.from_user.id] = "gif"
+            await m.reply_text("Send me the GIF for /start.")
 
     @app.on_message(filters.private & owner & filters.command("settings"))
     async def on_settings(client, m):
@@ -297,7 +320,15 @@ def build_app(cfg: BotConfig):
         want = waiting.get(user)
         if not want or (m.text or "").startswith("/"):
             return
-        if want == "thumb":
+        if want == "gif":
+            if not (m.animation or m.video):
+                await m.reply_text("Send a GIF, or /setgif off.")
+            else:
+                settings.folder.mkdir(parents=True, exist_ok=True)
+                await m.download(file_name=str(settings.folder / "start.mp4"))
+                waiting.pop(user, None)
+                await m.reply_text("✅ Start GIF saved. Send /start to see it.")
+        elif want == "thumb":
             is_image = m.photo or (m.document and (m.document.mime_type or "").startswith("image/"))
             if not is_image:
                 await m.reply_text("Send a picture, or go back in /settings.")
@@ -479,6 +510,20 @@ def build_app(cfg: BotConfig):
             f"🌐 proxy: {redact_proxy(proxy_url())}\n"
             f"🎭 impersonate: {'yes' if has_impersonate() else 'no (install curl-cffi)'}\n"
             f"yt-dlp {yt_dlp.version.__version__}")
+
+    @app.on_message(filters.private & owner & filters.command("mirrors"))
+    async def on_mirrors(client, m):
+        value = (m.text or "").partition(" ")[2].strip().replace(" ", "")
+        if not value:
+            await m.reply_text(f"🔁 Mirrors: {mirrors() or 'none'}\nSet: /mirrors example.com=example.org\nClear: /mirrors off")
+        elif value == "off":
+            set_mirrors("")
+            await m.reply_text(f"🔁 Saved mirrors cleared. Now: {mirrors() or 'none'}")
+        elif all(len(p.split("=")) == 2 and all(p.split("=")) for p in value.split(",")):
+            set_mirrors(value)
+            await m.reply_text(f"🔁 Mirrors saved: {value}")
+        else:
+            await m.reply_text("Use: /mirrors example.com=example.org,site.com=site.net")
 
     @app.on_message(filters.private & owner & filters.command("proxy"))
     async def on_proxy(client, m):

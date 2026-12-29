@@ -7,6 +7,22 @@ List the qualities once, then download any of them without pasting the link agai
 
 **[Termux bot setup →](https://github.com/tharunstryker/snagbox/blob/main/TERMUX.md)**
 
+## What it is
+
+snagbox saves videos and files from links you give it. Use it from the terminal (`dl`) or through your own private Telegram bot, which sends the files to your chat or channel.
+
+## Responsible use
+
+- Download only what you own, have permission to save, or are allowed to by the licence and the site's terms.
+- Don't use it to share copyrighted or private material without permission.
+- It does not break DRM or sign in for you.
+- You are responsible for what you download and upload.
+
+## Network and privacy
+
+- There is no built-in proxy. A proxy is used only if you set one (`--proxy`, `/proxy` or `SNAGBOX_PROXY`), or through your system's own proxy settings. The snagbox proxy settings may not cover Drive, Mega or the page scanner.
+- snagbox has no analytics. It connects to the sites in your links (and what those pages load), Google Drive, Mega, Telegram and PyPI (update check; `SNAGBOX_NO_UPDATE_CHECK=1` turns it off).
+
 ## Features
 
 - Download from yt-dlp sites, direct links, Google Drive and Mega (files and folders).
@@ -201,6 +217,13 @@ python -m unittest -v        # local tests, no internet needed
 ## Legal
 
 snagbox only wraps yt-dlp. Use it for content you own, that is in the public domain, or that you have permission to download. You are responsible for what you download.
+
+## Your own settings
+
+| Variable | What it does | In the bot |
+|---|---|---|
+| `SNAGBOX_MIRRORS="example.com=example.org"` | Open links on a mirror domain; separate several with commas | `/mirrors` |
+| `SNAGBOX_START_GIF="/path/or/https-link.gif"` | GIF sent with `/start` (none by default) | `/setgif` |
 
 ## License
 

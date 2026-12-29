@@ -119,9 +119,34 @@ def default_dir() -> Path:
 
 
 # ------------------------------------------------------------------ links ---
+def mirrors() -> str:
+    """"old.com=new.org,..." set with /mirrors (saved file), else the SNAGBOX_MIRRORS variable."""
+    try:
+        saved = (_config_dir() / "mirrors.txt").read_text("utf-8").strip()
+    except OSError:
+        saved = ""
+    return saved or os.environ.get("SNAGBOX_MIRRORS", "").strip()
+
+
+def set_mirrors(value: str) -> None:
+    """Save the list for the bot; an empty value removes the saved file."""
+    path = _config_dir() / "mirrors.txt"
+    if not value:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value, "utf-8")
+
+
 def normalize_url(url: str) -> str:
-    """Swap to a mirror domain that works where the main one fails."""
-    return re.sub(r"^(https?://(?:[\w-]+\.)?pornhub)\.com(?=[/:?#]|$)", r"\1.org", url.strip(), flags=re.I)
+    """Swap a domain for a mirror you chose."""
+    url = url.strip()
+    for pair in mirrors().split(","):
+        old, _, new = (part.strip() for part in pair.partition("="))
+        if old and new:
+            url = re.sub(rf"^(https?://(?:[\w-]+\.)*){re.escape(old)}(?=[/:?#]|$)",
+                         lambda m, new=new: m.group(1) + new, url, flags=re.I)
+    return url
 
 
 # ------------------------------------------------------ yt-dlp base options ---

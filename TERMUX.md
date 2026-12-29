@@ -53,7 +53,9 @@ Press Ctrl+C to stop. Run the bot in only one place at a time.
 
 | Command | What it does |
 |---|---|
-| `/start` | Welcome GIF and help |
+| `/start` | Help, with your GIF if set |
+| `/setgif` | Choose the start GIF (`/setgif off` removes it) |
+| `/mirrors` | Set or clear domain mirrors |
 | `/help` | Help text |
 | `/id` | Your Telegram ID |
 | `/stats` | Uptime, counts, free space, limits |
