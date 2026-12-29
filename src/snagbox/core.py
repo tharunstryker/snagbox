@@ -72,7 +72,7 @@ def limit_message(err: Exception) -> str:
     if isinstance(err, GeoBlockedError):
         return (
             "🌍 This site geo-blocked or age-gated this server's IP (common on US Colab VMs).\n"
-            "Use a proxy outside blocked regions (SNAGBOX_PROXY or /proxy in Telegram), or try another link."
+            "Try another link or network, or use cookies."
         )
     if isinstance(err, BlockedError):
         return "🚫 The site blocked this connection (bot check). Try another link or network, or use cookies."
@@ -406,8 +406,8 @@ def _is_playable_format(f: dict) -> bool:
 
 def _no_formats_message() -> str:
     hints = []
-    if is_colab() and not proxy_url():
-        hints.append("Colab's US IP is often age-gated/geo-blocked by this site (set SNAGBOX_PROXY or /proxy)")
+    if is_colab():
+        hints.append("Colab's US IP is often age-gated/geo-blocked by this site")
     if not has_impersonate():
         hints.append("browser impersonation (curl_cffi) is not installed")
     if not hints:

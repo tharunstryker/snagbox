@@ -218,7 +218,7 @@ class TestGeoAndProxy(unittest.TestCase):
         )
         self.assertIsInstance(g1, core.GeoBlockedError)
         self.assertIsInstance(g1, core.BlockedError)
-        self.assertIn("proxy", core.limit_message(g1).lower())
+        self.assertIn("cookies", core.limit_message(g1).lower())
 
         g2 = core._classify(Exception("To watch this video, you must verify your age"), core.Limits())
         self.assertIsInstance(g2, core.GeoBlockedError)

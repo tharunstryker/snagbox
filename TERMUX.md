@@ -63,7 +63,6 @@ Press Ctrl+C to stop. Run the bot in only one place at a time.
 | `/update` | Install a new version and restart |
 | `/queue` | Waiting jobs, with cancel buttons |
 | `/cancel` | Stop the running job |
-| `/proxy URL` or `/proxy off` | Set or clear a proxy |
 
 Send a link to download it. Drive and Mega folder links show the file count and size first. Files over 2 GB arrive in parts; join them with `cat name.0* > name`. Send `cookies.txt` if YouTube shows a bot check.
 

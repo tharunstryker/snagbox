@@ -24,6 +24,11 @@ from .runner import JobRunner, Stats, short_error
 from .thumb import fetch_thumbnail
 
 log = logging.getLogger("snagbox.bot")
+COLAB_PROXY_WARNING = (
+    "⚠️ You are running on Google Colab. Colab restricts connecting to remote proxies, and Google may "
+    "end your session or restrict your account. You are responsible for that risk. "
+    "Safer: run without a proxy, or use Termux or a PC."
+)
 MAX_LINKS = 10
 def start_gif(folder: Path):
     """The GIF saved with /setgif, else SNAGBOX_START_GIF (a file path or https link), else None."""
@@ -45,7 +50,6 @@ HELP = (
     "/setgif – choose the /start GIF\n"
     "/update – install a new snagbox version\n"
     "/cancel – stop the running download\n"
-    "/proxy – set or clear an HTTP/SOCKS5 proxy (fixes Colab geo-blocks)\n"
     "/stats – status of this bot\n"
     "/id – show your Telegram ID\n\n"
     "If YouTube says \"bot check\", send me a cookies.txt file (only you can).\n"
@@ -508,7 +512,7 @@ def build_app(cfg: BotConfig):
             f"⏱ limits: {int(lim.max_total // 60)} min total, {int(lim.stall)} s stall, "
             f"{human_size(lim.max_size)} max\n"
             f"🍪 cookies: {'yes' if cookies_path() else 'no'}\n"
-            f"🌐 proxy: {redact_proxy(proxy_url())}\n"
+            f"{'🌐 proxy: ' + redact_proxy(proxy_url()) + chr(10) if proxy_url() else ''}"
             f"🎭 impersonate: {'yes' if has_impersonate() else 'no (install curl-cffi)'}\n"
             f"yt-dlp {yt_dlp.version.__version__}")
 
@@ -544,6 +548,11 @@ def build_app(cfg: BotConfig):
             os.environ.pop("SNAGBOX_PROXY", None)
             await m.reply_text("🌐 Proxy cleared.")
             return
+        if is_colab():
+            val, _, answer = val.partition(" ")
+            if answer.strip().lower() != "confirm":
+                await m.reply_text(COLAB_PROXY_WARNING + "\n\nTo use it anyway, send: /proxy URL confirm")
+                return
         if "://" not in val:
             await m.reply_text("Include the scheme, e.g. socks5://host:port or http://host:port")
             return
@@ -760,6 +769,8 @@ async def run_forever(cfg: BotConfig = None) -> None:
     cfg = cfg or load_config()
     cfg.dir.mkdir(parents=True, exist_ok=True)
     cleanup_leftovers(cfg.dir)
+    if is_colab() and proxy_url():
+        print(COLAB_PROXY_WARNING)
     app, _, runner = build_app(cfg)
     restart, watcher = False, None
     health = None

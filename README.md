@@ -20,7 +20,7 @@ snagbox saves videos and files from links you give it. Use it from the terminal 
 
 ## Network and privacy
 
-- There is no built-in proxy. A proxy is used only if you set one (`--proxy`, `/proxy` or `SNAGBOX_PROXY`), or through your system's own proxy settings. The snagbox proxy settings may not cover Drive, Mega or the page scanner.
+- There is no built-in proxy. snagbox only uses a proxy that you or your system set. Google Colab restricts remote proxies, so don't use one there.
 - snagbox has no analytics. It connects to the sites in your links (and what those pages load), Google Drive, Mega, Telegram and PyPI (update check; `SNAGBOX_NO_UPDATE_CHECK=1` turns it off).
 
 ## Features

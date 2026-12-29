@@ -389,7 +389,7 @@ def cmd_doctor(args):
     else:
         say("· curl_cffi not installed (some sites need it): pip install \"yt-dlp[default,curl-cffi]\"")
     px = proxy_url()
-    say(f"· proxy: {redact_proxy(px)}" if px else "· proxy: none (set SNAGBOX_PROXY if Colab IP is geo-blocked)")
+    say(f"· proxy: {redact_proxy(px)}" if px else "")
     cf = cookies_path()
     say(f"· cookies: {cf}" if cf else "· cookies: none (only needed if YouTube shows a bot check)")
     d = outdir_from(args)
@@ -417,7 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--dir", help="download folder (default: auto, or env SNAGBOX_DIR)")
     common.add_argument("--cookies", metavar="FILE", help="cookies.txt (for bot checks / logins)")
-    common.add_argument("--proxy", metavar="URL", help="HTTP/SOCKS5 proxy URL (or env SNAGBOX_PROXY)")
+    common.add_argument("--proxy", metavar="URL", help=argparse.SUPPRESS)
 
     limits = argparse.ArgumentParser(add_help=False)
     limits.add_argument("--max-time", type=float, default=0, metavar="MIN", help="cancel after MIN minutes")

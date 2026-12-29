@@ -38,7 +38,7 @@ Folder links show the file count and total size before downloading.
 - Videos are repacked for streaming. Formats Telegram can't play are sent as files.
 - Files over 2 GB are sent in parts.
 - Parallel upload for files over 10 MB, falling back to the normal uploader. `SNAGBOX_UPLOAD_CONNECTIONS` sets the connections (default 4, 0 turns it off).
-- Your own start GIF (`/setgif`), domain mirrors (`/mirrors`), restart message, `/stats`, `/proxy`, cookies.txt upload.
+- Your own start GIF (`/setgif`), domain mirrors (`/mirrors`), restart message, `/stats`, cookies.txt upload.
 
 ## Updates
 
